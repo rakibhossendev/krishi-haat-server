@@ -34,3 +34,8 @@ export async function connectDB() {
 
 // Collections
 export const users = database.collection<StoredUser>("user")
+export const authSessions = database.collection("session")
+export const authAccounts = database.collection("account")
+export const batchesCollection = database.collection("batches")
+export const ordersCollection = database.collection("orders")
+export const paymentsCollection = database.collection("payments")

@@ -1,5 +1,13 @@
 import type { Filter, ObjectId } from "mongodb"
-import { users, type StoredUser } from "../../lib/db.ts"
+import {
+  authAccounts,
+  authSessions,
+  batchesCollection,
+  ordersCollection,
+  paymentsCollection,
+  users,
+  type StoredUser,
+} from "../../lib/db.ts"
 
 
 export type UserRole = "admin" | "operator" | "user"
@@ -15,6 +23,7 @@ export type UserSummary = {
   isVerified: boolean
   emailVerified: boolean
   createdAt: Date
+  updatedAt?: Date
 }
 
 export type UserListParams = {
@@ -40,6 +49,7 @@ const USER_PROJECTION = {
   isVerified: 1,
   emailVerified: 1,
   createdAt: 1,
+  updatedAt: 1,
 } as const
 
 /** Escapes user input so it is matched literally inside the regex. */
@@ -84,4 +94,83 @@ export async function findUsers(
   ])
 
   return { users: found, total }
+}
+
+/** Fetches a single user by ObjectId using the safe projection. */
+export async function findUserById(
+  userId: ObjectId
+): Promise<UserSummary | null> {
+  return users.findOne<UserSummary>(
+    { _id: userId },
+    { projection: USER_PROJECTION }
+  )
+}
+
+/**
+ * Updates an operator's `isVerified` status and `updatedAt` timestamp in the
+ * BetterAuth `user` collection, matching both `_id` and `role: "operator"`.
+ */
+export async function updateOperatorVerification(
+  userId: ObjectId,
+  isVerified: boolean
+): Promise<UserSummary | null> {
+  return users.findOneAndUpdate(
+    { _id: userId, role: "operator" },
+    {
+      $set: {
+        isVerified,
+        updatedAt: new Date(),
+      },
+    },
+    {
+      returnDocument: "after",
+      projection: USER_PROJECTION,
+    }
+  )
+}
+
+/**
+ * Checks whether any business records (`batches`, `orders`, `payments`)
+ * reference the given user's email so deletion never orphans financial or
+ * marketplace history.
+ */
+export async function hasUserBusinessReferences(
+  email: string
+): Promise<boolean> {
+  const [batchCount, orderCount, paymentCount] = await Promise.all([
+    batchesCollection.countDocuments({ operatorEmail: email }),
+    ordersCollection.countDocuments({
+      $or: [{ buyerEmail: email }, { operatorEmail: email }],
+    }),
+    paymentsCollection.countDocuments({
+      $or: [{ buyerEmail: email }, { operatorEmail: email }],
+    }),
+  ])
+
+  return batchCount > 0 || orderCount > 0 || paymentCount > 0
+}
+
+/**
+ * Deletes a user from the BetterAuth `user` collection and cleans up their
+ * BetterAuth `session` and `account` records.
+ */
+export async function deleteUserById(
+  userId: ObjectId
+): Promise<UserSummary | null> {
+  const deleted = await users.findOneAndDelete(
+    { _id: userId },
+    { projection: USER_PROJECTION }
+  )
+
+  if (!deleted) {
+    return null
+  }
+
+  const userIdStr = userId.toHexString()
+  await Promise.all([
+    authSessions.deleteMany({ $or: [{ userId }, { userId: userIdStr }] }),
+    authAccounts.deleteMany({ $or: [{ userId }, { userId: userIdStr }] }),
+  ])
+
+  return deleted
 }

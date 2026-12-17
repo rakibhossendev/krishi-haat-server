@@ -1,15 +1,18 @@
 import type { NextFunction, Request, Response } from "express"
-import { jwtVerify } from "jose"
+import { createRemoteJWKSet, jwtVerify } from "jose"
 
 import { env } from "../config/env.config.ts"
 import { ApiError } from "../shared/api-error.ts"
 
-const JWT_SECRET = new TextEncoder().encode(env.JWT_SECRET)
+const JWKS = createRemoteJWKSet(
+  new URL("/api/auth/jwks", env.CLIENT_SIDE_BASE_URL)
+)
 
 /**
- * Authentication (AGENTS S1): verifies the Bearer JWT signature and expiry,
- * then puts the identity — and only the identity — on `req.user`. The token
- * payload never carries a role; authorization reads it from the database.
+ * Authentication (AGENTS S1): verifies the Bearer JWT signature and expiry
+ * against BetterAuth's JWKS endpoint (`EdDSA`), then puts the identity — and
+ * only the identity — on `req.user`. The token payload never carries a role;
+ * authorization reads it from the database.
  */
 export async function verifyToken(
   req: Request,
@@ -24,8 +27,8 @@ export async function verifyToken(
   }
 
   try {
-    const { payload } = await jwtVerify(authorization.slice(7), JWT_SECRET, {
-      algorithms: ["HS256"],
+    const { payload } = await jwtVerify(authorization.slice(7), JWKS, {
+      algorithms: ["EdDSA"],
     })
 
     if (typeof payload.email !== "string" || payload.email.length === 0) {
