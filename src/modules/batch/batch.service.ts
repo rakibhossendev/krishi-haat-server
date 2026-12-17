@@ -7,8 +7,9 @@ import {
   countConfirmedOrdersForBatch,
   deleteOpenBatch,
   findBatchById,
+  findBatchesWithStats,
   findBatchOrders,
-  findOperatorBatches,
+  findPublicBatches,
   insertBatch,
   transitionBatchStatusWithOrders,
   updateOpenBatch,
@@ -18,12 +19,14 @@ import type {
   BatchStatusUpdateResult,
   OperatorBatchListResult,
   OperatorBatchSummary,
+  PublicBatchListResult,
 } from "./batch.types.ts"
 import {
   parseBatchObjectId,
   parseBatchStatusFilter,
   parseBatchStatusTarget,
   parsePaginationQuery,
+  parsePublicBatchQuery,
   validateCreateBatchFormData,
   validateUpdateBatchFormData,
   type TargetBatchStatus,
@@ -123,9 +126,38 @@ export async function getOperatorBatches(
   const { page, limit } = parsePaginationQuery(query)
   const status = parseBatchStatusFilter(query.status)
 
-  const { batches, total } = await findOperatorBatches({
+  const { batches, total } = await findBatchesWithStats({
     operatorEmail,
     status,
+    page,
+    limit,
+  })
+
+  return {
+    batches,
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    },
+  }
+}
+
+/** Lists all batches across the platform for Admin (read-only + status/search filters). */
+export async function getAllAdminBatches(
+  query: Record<string, unknown>
+): Promise<OperatorBatchListResult> {
+  const { page, limit } = parsePaginationQuery(query)
+  const status = parseBatchStatusFilter(query.status)
+  const search =
+    typeof query.search === "string" && query.search.trim().length > 0
+      ? query.search.trim()
+      : undefined
+
+  const { batches, total } = await findBatchesWithStats({
+    status,
+    search,
     page,
     limit,
   })
@@ -292,6 +324,21 @@ export async function updateOperatorBatchStatus(
   }
 
   return result
+}
+
+/** Public marketplace listing: search, category, district, sort, and 9/page pagination. */
+export async function getPublicBatches(
+  query: Record<string, unknown>
+): Promise<PublicBatchListResult> {
+  const params = parsePublicBatchQuery(query)
+  const { batches, total } = await findPublicBatches(params)
+
+  return {
+    batches,
+    total,
+    page: params.page,
+    totalPages: Math.ceil(total / params.limit),
+  }
 }
 
 /** Lists paginated orders for a batch owned by the authenticated operator. */

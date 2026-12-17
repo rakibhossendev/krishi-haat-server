@@ -102,6 +102,24 @@ export type StoredOrder = {
   updatedAt?: Date
 }
 
+export type PaymentRecordStatus = "VALID" | "FAILED" | "CANCELLED"
+
+export type StoredPayment = {
+  _id: ObjectId
+  orderId: ObjectId
+  batchId: ObjectId
+  tranId: string
+  valId?: string
+  amount: number
+  currency: string
+  status: PaymentRecordStatus
+  cardType: string
+  buyerEmail: string
+  operatorEmail: string
+  cropName: string
+  createdAt: Date
+}
+
 let database = client.db(DB_NAME)
 
 export async function connectDB() {
@@ -123,4 +141,4 @@ export const authAccounts = database.collection("account")
 export const cropsCollection = database.collection<StoredCrop>("crops")
 export const batchesCollection = database.collection<StoredBatch>("batches")
 export const ordersCollection = database.collection<StoredOrder>("orders")
-export const paymentsCollection = database.collection("payments")
+export const paymentsCollection = database.collection<StoredPayment>("payments")

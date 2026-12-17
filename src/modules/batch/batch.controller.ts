@@ -5,12 +5,26 @@ import { parseMultipartFormData } from "../../shared/multipart.ts"
 import {
   createBatch,
   deleteOperatorBatch,
+  getAllAdminBatches,
   getOperatorBatchById,
   getOperatorBatches,
   getOperatorBatchOrders,
+  getPublicBatches,
   updateOperatorBatch,
   updateOperatorBatchStatus,
 } from "./batch.service.ts"
+
+/** GET /api/batches — public marketplace listing with search, filter, sort, pagination. */
+export const getPublicBatchesController = asyncHandler(async (req, res) => {
+  const result = await getPublicBatches(req.query)
+
+  const response = new ApiResponse(
+    200,
+    "Harvest batches retrieved successfully",
+    result
+  )
+  response.send(res)
+})
 
 /** POST /api/batches — creates a new harvest batch for the verified operator. */
 export const createBatchController = asyncHandler(async (req, res) => {
@@ -40,6 +54,19 @@ export const getMyBatchesController = asyncHandler(async (req, res) => {
   const response = new ApiResponse(
     200,
     "Operator batches retrieved successfully",
+    result.batches,
+    result.pagination
+  )
+  response.send(res)
+})
+
+/** GET /api/batches/admin — lists all batches for Admin with status/search filters. */
+export const getAllAdminBatchesController = asyncHandler(async (req, res) => {
+  const result = await getAllAdminBatches(req.query)
+
+  const response = new ApiResponse(
+    200,
+    "All batches retrieved successfully",
     result.batches,
     result.pagination
   )

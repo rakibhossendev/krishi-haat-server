@@ -274,3 +274,45 @@ export function parseBatchStatusFilter(
   }
   return value
 }
+
+export function parsePublicBatchQuery(query: Record<string, unknown>): {
+  search?: string
+  category?: string
+  district?: string
+  sort: "price-asc" | "price-desc" | "harvest-soonest"
+  page: number
+  limit: number
+} {
+  const search =
+    typeof query.search === "string" && query.search.trim().length > 0
+      ? query.search.trim().slice(0, 100)
+      : undefined
+  const category =
+    typeof query.category === "string" && query.category.trim().length > 0
+      ? query.category.trim()
+      : undefined
+  const district =
+    typeof query.district === "string" && query.district.trim().length > 0
+      ? query.district.trim()
+      : undefined
+
+  const rawSort = query.sort
+  const sort =
+    rawSort === "price-asc" ||
+    rawSort === "price-desc" ||
+    rawSort === "harvest-soonest"
+      ? rawSort
+      : "harvest-soonest"
+
+  const rawPage = Number(query.page)
+  const page =
+    Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1
+
+  const rawLimit = Number(query.limit)
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(50, Math.floor(rawLimit))
+      : 9
+
+  return { search, category, district, sort, page, limit }
+}

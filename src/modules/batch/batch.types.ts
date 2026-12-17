@@ -15,8 +15,9 @@ export type OperatorBatchSummary = StoredBatch & {
 }
 
 export type OperatorBatchListParams = {
-  operatorEmail: string
+  operatorEmail?: string
   status?: BatchStatus
+  search?: string
   page: number
   limit: number
 }
@@ -46,4 +47,22 @@ export type BatchStatusUpdateResult = {
   batch: StoredBatch
   updatedOrdersCount: number
   refundPendingOrdersCount: number
+}
+
+export type PublicBatchSort = "price-asc" | "price-desc" | "harvest-soonest"
+
+export type PublicBatchQueryParams = {
+  search?: string
+  category?: string
+  district?: string
+  sort: PublicBatchSort
+  page: number
+  limit: number
+}
+
+export type PublicBatchListResult = {
+  batches: StoredBatch[]
+  total: number
+  page: number
+  totalPages: number
 }

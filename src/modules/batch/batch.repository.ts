@@ -13,6 +13,7 @@ import type {
   BatchStatusUpdateResult,
   OperatorBatchListParams,
   OperatorBatchSummary,
+  PublicBatchQueryParams,
 } from "./batch.types.ts"
 
 export type NewBatchDocument = Omit<StoredBatch, "_id">
@@ -92,17 +93,34 @@ export async function countConfirmedOrdersForBatch(
   })
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
 /**
- * Pages through batches owned by `operatorEmail` (newest first) and attaches
- * `soldKg`, `confirmedOrdersCount`, and `canDelete`.
+ * Pages through batches (optionally scoped by `operatorEmail`, `status`, or
+ * `search`, newest first) and attaches `soldKg`, `confirmedOrdersCount`, and
+ * `canDelete`. Reused by both Operator My Batches and Admin All Batches.
  */
-export async function findOperatorBatches(
+export async function findBatchesWithStats(
   params: OperatorBatchListParams
 ): Promise<{ batches: OperatorBatchSummary[]; total: number }> {
-  const { operatorEmail, status, page, limit } = params
-  const filter: Filter<StoredBatch> = { operatorEmail }
+  const { operatorEmail, status, search, page, limit } = params
+  const filter: Filter<StoredBatch> = {}
+  if (operatorEmail) {
+    filter.operatorEmail = operatorEmail
+  }
   if (status) {
     filter.status = status
+  }
+  if (search) {
+    const pattern = escapeRegExp(search)
+    filter.$or = [
+      { title: { $regex: pattern, $options: "i" } },
+      { cropName: { $regex: pattern, $options: "i" } },
+      { operatorName: { $regex: pattern, $options: "i" } },
+      { farmName: { $regex: pattern, $options: "i" } },
+    ]
   }
 
   const [total, found] = await Promise.all([
@@ -303,4 +321,49 @@ export async function findBatchOrders(
   ])
 
   return { orders, total }
+}
+
+/**
+ * Public marketplace query: always `status: "open"`, with server-side search
+ * (title/cropName), category & district filters, sort, and pagination.
+ */
+export async function findPublicBatches(
+  params: PublicBatchQueryParams
+): Promise<{ batches: StoredBatch[]; total: number }> {
+  const { search, category, district, sort, page, limit } = params
+  const filter: Filter<StoredBatch> = { status: "open" }
+
+  if (category) {
+    filter.category = category as CropCategory
+  }
+  if (district) {
+    filter.district = district
+  }
+  if (search) {
+    const pattern = escapeRegExp(search)
+    filter.$or = [
+      { title: { $regex: pattern, $options: "i" } },
+      { cropName: { $regex: pattern, $options: "i" } },
+    ]
+  }
+
+  const sortBy: Record<string, 1 | -1> =
+    sort === "price-asc"
+      ? { pricePerKg: 1, _id: 1 }
+      : sort === "price-desc"
+        ? { pricePerKg: -1, _id: -1 }
+        : { harvestDate: 1, _id: 1 }
+
+  const [total, batches] = await Promise.all([
+    batchesCollection.countDocuments(filter),
+    batchesCollection
+      .find(filter, {
+        sort: sortBy,
+        skip: (page - 1) * limit,
+        limit,
+      })
+      .toArray(),
+  ])
+
+  return { batches, total }
 }

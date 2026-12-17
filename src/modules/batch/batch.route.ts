@@ -1,5 +1,6 @@
 import { Router } from "express"
 
+import { verifyAdmin } from "../../middlewares/verify-admin.ts"
 import {
   requireVerifiedOperator,
   verifyOperator,
@@ -8,15 +9,18 @@ import { verifyToken } from "../../middlewares/verify-token.ts"
 import {
   createBatchController,
   deleteOperatorBatchController,
+  getAllAdminBatchesController,
   getMyBatchesController,
   getOperatorBatchByIdController,
   getOperatorBatchOrdersController,
+  getPublicBatchesController,
   updateOperatorBatchController,
   updateOperatorBatchStatusController,
 } from "./batch.controller.ts"
 
 export const batchRouter = Router()
 
+batchRouter.get("/", getPublicBatchesController)
 batchRouter.post(
   "/",
   verifyToken,
@@ -30,6 +34,7 @@ batchRouter.get(
   verifyOperator,
   getMyBatchesController
 )
+batchRouter.get("/admin", verifyToken, verifyAdmin, getAllAdminBatchesController)
 batchRouter.get(
   "/:batchId",
   verifyToken,
