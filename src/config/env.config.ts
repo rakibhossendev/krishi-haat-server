@@ -8,5 +8,6 @@ function getEnvValue(envName: string): string {
 
 export const env = {
   MONGODB_BASE_URL: getEnvValue("MONGODB_BASE_URL"),
-  JWT_SECRET: getEnvValue("JWT_SECRET"),
+  /** Origin of the Next.js client app — CORS allowlist + JWKS source. */
+  CLIENT_URL: getEnvValue("CLIENT_URL"),
 }
