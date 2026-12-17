@@ -19,12 +19,15 @@ export async function findActiveCrops(): Promise<StoredCrop[]> {
     .toArray()
 }
 
-/** Finds a single active crop by ObjectId (returns null if missing or inactive). */
+/** Finds a single active crop by ObjectId (or string hex ID) (returns null if missing or inactive). */
 export async function findActiveCropById(
   cropId: ObjectId
 ): Promise<StoredCrop | null> {
   return cropsCollection.findOne(
-    { _id: cropId, isActive: true },
+    {
+      _id: { $in: [cropId, cropId.toHexString()] } as unknown as ObjectId,
+      isActive: true,
+    },
     { projection: CROP_PROJECTION }
   )
 }

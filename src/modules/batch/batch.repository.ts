@@ -68,18 +68,28 @@ export async function insertBatch(
   return batch
 }
 
-/** Finds a single batch by ObjectId. */
+function idVariants(id: ObjectId | string): Array<ObjectId | string> {
+  const hex = typeof id === "string" ? id : id.toHexString()
+  return ObjectId.isValid(hex) ? [new ObjectId(hex), hex] : [hex]
+}
+
+/** Finds a single batch by ObjectId (matching both ObjectId and string `_id`). */
 export async function findBatchById(
   batchId: ObjectId
 ): Promise<StoredBatch | null> {
-  return batchesCollection.findOne({ _id: batchId })
+  return batchesCollection.findOne({
+    _id: { $in: idVariants(batchId) } as unknown as ObjectId,
+  })
 }
 
 /** Counts confirmed orders for a batch in the `orders` collection. */
 export async function countConfirmedOrdersForBatch(
   batchId: ObjectId
 ): Promise<number> {
-  return ordersCollection.countDocuments({ batchId, status: "confirmed" })
+  return ordersCollection.countDocuments({
+    batchId: { $in: idVariants(batchId) } as unknown as ObjectId,
+    status: "confirmed",
+  })
 }
 
 /**
@@ -110,7 +120,7 @@ export async function findOperatorBatches(
     return { batches: [], total }
   }
 
-  const batchIds = found.map((batch) => batch._id)
+  const batchIds = found.flatMap((batch) => idVariants(batch._id))
   const confirmedCounts = await ordersCollection
     .aggregate<{ _id: ObjectId | string; count: number }>([
       { $match: { batchId: { $in: batchIds }, status: "confirmed" } },
@@ -146,7 +156,11 @@ export async function updateOpenBatch(
   fields: UpdateOpenBatchFields
 ): Promise<StoredBatch | null> {
   return batchesCollection.findOneAndUpdate(
-    { _id: batchId, operatorEmail, status: "open" },
+    {
+      _id: { $in: idVariants(batchId) } as unknown as ObjectId,
+      operatorEmail,
+      status: "open",
+    },
     { $set: fields },
     { returnDocument: "after" }
   )
@@ -161,7 +175,7 @@ export async function deleteOpenBatch(
   operatorEmail: string
 ): Promise<StoredBatch | null> {
   return batchesCollection.findOneAndDelete({
-    _id: batchId,
+    _id: { $in: idVariants(batchId) } as unknown as ObjectId,
     operatorEmail,
     status: "open",
   })
@@ -182,8 +196,12 @@ export async function transitionBatchStatusWithOrders(
   return runInTransaction(async (session) => {
     const sessionOpt = session ? { session } : undefined
 
+    const batchIdFilter = {
+      $in: idVariants(batchId),
+    } as unknown as ObjectId
+
     const updatedBatch = await batchesCollection.findOneAndUpdate(
-      { _id: batchId, operatorEmail, status: fromStatus },
+      { _id: batchIdFilter, operatorEmail, status: fromStatus },
       { $set: { status: toStatus, updatedAt: now } },
       { returnDocument: "after", ...sessionOpt }
     )
@@ -197,14 +215,14 @@ export async function transitionBatchStatusWithOrders(
 
     if (toStatus === "dispatched") {
       const res = await ordersCollection.updateMany(
-        { batchId, status: "confirmed" },
+        { batchId: batchIdFilter, status: "confirmed" },
         { $set: { status: "dispatched", updatedAt: now } },
         sessionOpt
       )
       updatedOrdersCount = res.modifiedCount
     } else if (toStatus === "delivered") {
       const res = await ordersCollection.updateMany(
-        { batchId, status: "dispatched" },
+        { batchId: batchIdFilter, status: "dispatched" },
         { $set: { status: "delivered", updatedAt: now } },
         sessionOpt
       )
@@ -213,7 +231,7 @@ export async function transitionBatchStatusWithOrders(
       // Paid orders become refund_pending; payment records stay untouched.
       const paidRes = await ordersCollection.updateMany(
         {
-          batchId,
+          batchId: batchIdFilter,
           paymentStatus: "paid",
           status: { $in: ["confirmed", "pending"] },
         },
@@ -230,7 +248,7 @@ export async function transitionBatchStatusWithOrders(
 
       const unpaidRes = await ordersCollection.updateMany(
         {
-          batchId,
+          batchId: batchIdFilter,
           status: "pending",
           paymentStatus: { $ne: "paid" },
         },
@@ -268,7 +286,9 @@ export async function findBatchOrders(
   page: number,
   limit: number
 ): Promise<{ orders: BatchOrderItem[]; total: number }> {
-  const filter = { batchId }
+  const filter = {
+    batchId: { $in: idVariants(batchId) } as unknown as ObjectId,
+  }
 
   const [total, orders] = await Promise.all([
     ordersCollection.countDocuments(filter),
