@@ -2,7 +2,9 @@
 import app from "./app.ts"
 import { connectDB } from "./lib/db.ts"
 
-const PORT = 3000
+// Render injects PORT; locally it defaults to 4000 so the Next.js dev server
+// can keep 3000 (BETTER_AUTH_URL).
+const PORT = Number(process.env.PORT ?? 4000)
 
 const startServer = async (): Promise<void> => {
   try {

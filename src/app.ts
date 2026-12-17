@@ -1,6 +1,7 @@
 
 import express, { type Express, type Request, type Response } from "express"
 
+import { cors } from "./middlewares/cors.ts"
 import { errorHandler } from "./middlewares/error-handler.ts"
 import { notFoundHandler } from "./middlewares/not-found.ts"
 import { userRouter } from "./modules/user/user.route.ts"
@@ -8,6 +9,7 @@ import { userRouter } from "./modules/user/user.route.ts"
 const app: Express = express()
 
 // Middlewares
+app.use(cors)
 app.use(express.json())
 app.use(express.urlencoded({ extended: true }))
 
