@@ -1,8 +1,22 @@
-import { MongoClient } from "mongodb"
+import { MongoClient, type ObjectId } from "mongodb"
 import { env } from "../config/env.config.ts"
 
-export const DB_NAME = "krishihat"
+export const DB_NAME = "krishihaat"
 export const client = new MongoClient(env.MONGODB_BASE_URL)
+
+/** BetterAuth's `user` document — typed so every query stays type-safe. */
+export type StoredUser = {
+  _id: ObjectId
+  name: string
+  email: string
+  emailVerified: boolean
+  createdAt: Date
+  updatedAt: Date
+  role: string
+  phone?: string | null
+  district?: string | null
+  isVerified: boolean
+}
 
 let database = client.db(DB_NAME)
 
@@ -19,4 +33,4 @@ export async function connectDB() {
 }
 
 // Collections
-export const users = database.collection("user")
+export const users = database.collection<StoredUser>("user")
