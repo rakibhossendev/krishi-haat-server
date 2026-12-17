@@ -1,21 +1,20 @@
-import express, { type Express, type Request, type Response } from 'express';
 
-import { connectDB } from './lib/db.ts';
+import app from "./app.ts"
+import { connectDB } from "./lib/db.ts"
 
-const app: Express = express();
-
-app.get('/', (req: Request, res: Response) => {
-  res.send('Hello World!');
-});
+const PORT = 3000
 
 const startServer = async (): Promise<void> => {
-  await connectDB();
-  app.listen(3000);
-};
+  try {
+    await connectDB()
 
-startServer().catch((error: unknown) => {
-  console.error('Failed to start server:', error);
-  process.exit(1);
-});
+    app.listen(PORT, () => {
+      console.log(`Server running on port ${PORT}`)
+    })
+  } catch (error: unknown) {
+    console.error("Failed to start server:", error)
+    process.exit(1)
+  }
+}
 
-export default app
+startServer()

@@ -1,20 +1,22 @@
-import mongoose from "mongoose"
-
+import { MongoClient } from "mongodb"
 import { env } from "../config/env.config.ts"
 
-// Reuse one connection across dev hot reloads so module re-evaluation does
-// not open a new connection every time.
-const globalWithMongoose = globalThis as typeof globalThis & {
-  mongooseConnection?: typeof mongoose
-}
+export const DB_NAME = "krishihat"
+export const client = new MongoClient(env.MONGODB_BASE_URL)
 
-/** Connect to MongoDB once and reuse the shared connection. */
-export async function connectDB(): Promise<typeof mongoose> {
-  if (globalWithMongoose.mongooseConnection) {
-    return globalWithMongoose.mongooseConnection
+let database = client.db(DB_NAME)
+
+export async function connectDB() {
+  try {
+    await client.connect()
+    database = client.db(DB_NAME)
+    console.log("MongoDB connected successfully")
+    return database
+  } catch (error) {
+    console.error("MongoDB connection failed:", error)
+    throw error
   }
-
-  const connection = await mongoose.connect(env.MONGODB_BASE_URL)
-  globalWithMongoose.mongooseConnection = connection
-  return connection
 }
+
+// Collections
+export const users = database.collection("user")
