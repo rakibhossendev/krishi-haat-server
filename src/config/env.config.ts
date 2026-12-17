@@ -28,8 +28,14 @@ function getPort(defaultPort = 4000): number {
   return parsed
 }
 
+function getOptionalEnvValue(envName: string): string | undefined {
+  const value = process.env[envName]?.trim()
+  return value ? value : undefined
+}
+
 export const env = {
   MONGODB_BASE_URL: getEnvValue("MONGODB_BASE_URL"),
   CLIENT_SIDE_BASE_URL: getClientBaseUrl(),
   PORT: getPort(4000),
+  IMAGEBB_API_KEY: getOptionalEnvValue("IMAGEBB_API_KEY"),
 }

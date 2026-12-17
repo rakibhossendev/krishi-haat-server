@@ -4,6 +4,8 @@ import express, { type Express, type Request, type Response } from "express"
 import { corsMiddleware } from "./middlewares/cors.ts"
 import { errorHandler } from "./middlewares/error-handler.ts"
 import { notFoundHandler } from "./middlewares/not-found.ts"
+import { batchRouter } from "./modules/batch/batch.route.ts"
+import { cropRouter } from "./modules/crop/crop.route.ts"
 import { userRouter } from "./modules/user/user.route.ts"
 
 const app: Express = express()
@@ -23,6 +25,8 @@ app.get("/", (_req: Request, res: Response) => {
 
 // Routes
 app.use("/api/users", userRouter)
+app.use("/api/crops", cropRouter)
+app.use("/api/batches", batchRouter)
 
 // 404 + centralized error handler (must be registered after every route)
 app.use(notFoundHandler)

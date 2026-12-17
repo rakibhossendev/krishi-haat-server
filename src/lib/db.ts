@@ -15,7 +15,54 @@ export type StoredUser = {
   role: string
   phone?: string | null
   district?: string | null
+  farmName?: string | null
   isVerified: boolean
+}
+
+export type CropCategory =
+  | "Fruit"
+  | "Vegetable"
+  | "Rice & Grain"
+  | "Fish"
+  | "Honey & Dairy"
+  | "Spice"
+
+export type StoredCrop = {
+  _id: ObjectId
+  name: string
+  category: CropCategory
+  image: string
+  season: string
+  description: string
+  isActive: boolean
+  createdAt: Date
+  updatedAt?: Date
+}
+
+export type BatchStatus = "open" | "dispatched" | "delivered" | "cancelled"
+
+export type StoredBatch = {
+  _id: ObjectId
+  cropId: ObjectId
+  cropName: string
+  category: CropCategory
+  title: string
+  description: string
+  image: string
+  district: string
+  harvestDate: Date
+  totalKg: number
+  availableKg: number
+  pricePerKg: number
+  minOrderKg: number
+  deliveryCharge: number
+  status: BatchStatus
+  operatorId: ObjectId
+  operatorName: string
+  operatorEmail: string
+  farmName: string
+  createdAt: Date
+  updatedAt: Date
 }
 
 let database = client.db(DB_NAME)
@@ -36,6 +83,7 @@ export async function connectDB() {
 export const users = database.collection<StoredUser>("user")
 export const authSessions = database.collection("session")
 export const authAccounts = database.collection("account")
-export const batchesCollection = database.collection("batches")
+export const cropsCollection = database.collection<StoredCrop>("crops")
+export const batchesCollection = database.collection<StoredBatch>("batches")
 export const ordersCollection = database.collection("orders")
 export const paymentsCollection = database.collection("payments")
