@@ -1,12 +1,16 @@
 import { ObjectId } from "mongodb"
+import { uploadImageToImgBB, validateImageFile } from "../../lib/imgbb.ts"
 import { ApiError } from "../../shared/api-error.ts"
 import type { PaginationMeta } from "../../shared/api-response.ts"
 import {
   deleteUserById,
+  findUserByEmail,
   findUserById,
   findUsers,
   hasUserBusinessReferences,
   updateOperatorVerification,
+  updateUserProfileByEmail,
+  type ProfileUpdateFields,
   type UserSummary,
   type UserRole,
 } from "./user.repository.ts"
@@ -195,4 +199,127 @@ export async function deleteUser(
   }
 
   return deletedUser
+}
+
+const FORBIDDEN_PROFILE_FIELDS = new Set([
+  "email",
+  "role",
+  "isVerified",
+  "emailVerified",
+  "_id",
+])
+
+/** Returns the authenticated user's safe profile from MongoDB. */
+export async function getMyProfile(
+  email: string | undefined
+): Promise<UserSummary> {
+  if (!email) {
+    throw new ApiError(401, "Unauthorized")
+  }
+
+  const user = await findUserByEmail(email)
+  if (!user) {
+    throw new ApiError(404, "User not found")
+  }
+
+  return user
+}
+
+function readOptionalTextField(
+  source: FormData | Record<string, unknown>,
+  key: string,
+  maxLength: number
+): string | undefined {
+  const raw = source instanceof FormData ? source.get(key) : source[key]
+  if (raw === null || raw === undefined) return undefined
+  if (typeof raw !== "string") {
+    throw new ApiError(400, `${key} must be a string`)
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length > maxLength) {
+    throw new ApiError(400, `${key} must not exceed ${maxLength} characters`)
+  }
+  return trimmed
+}
+
+/**
+ * Updates the authenticated user's editable profile fields (`name`, `phone`,
+ * `district`, `address`, optional `image` via ImageBB, and `farmName` for
+ * operators). Rejects attempts to modify `email`, `role`, or `isVerified`.
+ */
+export async function updateMyProfile(
+  email: string | undefined,
+  payload: FormData | Record<string, unknown>
+): Promise<UserSummary> {
+  const existing = await getMyProfile(email)
+
+  const keys =
+    payload instanceof FormData
+      ? Array.from(payload.keys())
+      : Object.keys(payload)
+  for (const key of keys) {
+    if (FORBIDDEN_PROFILE_FIELDS.has(key)) {
+      throw new ApiError(400, `Field "${key}" cannot be modified`)
+    }
+  }
+
+  const updates: ProfileUpdateFields = {
+    updatedAt: new Date(),
+  }
+
+  const name = readOptionalTextField(payload, "name", 100)
+  if (name !== undefined) {
+    if (name.length < 2) {
+      throw new ApiError(400, "Name must be at least 2 characters")
+    }
+    updates.name = name
+  }
+
+  const phone = readOptionalTextField(payload, "phone", 30)
+  if (phone !== undefined) {
+    updates.phone = phone.length > 0 ? phone : null
+  }
+
+  const district = readOptionalTextField(payload, "district", 80)
+  if (district !== undefined) {
+    updates.district = district.length > 0 ? district : null
+  }
+
+  const address = readOptionalTextField(payload, "address", 300)
+  if (address !== undefined) {
+    updates.address = address.length > 0 ? address : null
+  }
+
+  const farmName = readOptionalTextField(payload, "farmName", 120)
+  if (farmName !== undefined) {
+    if (existing.role === "operator") {
+      if (farmName.length === 0) {
+        throw new ApiError(
+          400,
+          "Farm or group name is required for operator accounts"
+        )
+      }
+      updates.farmName = farmName
+    } else if (farmName.length > 0) {
+      throw new ApiError(400, "Only operator accounts can set a farm name")
+    }
+  }
+
+  if (payload instanceof FormData) {
+    const rawImage = payload.get("image")
+    if (rawImage instanceof File && rawImage.size > 0) {
+      validateImageFile(rawImage)
+      const uploaded = await uploadImageToImgBB(rawImage)
+      updates.image = uploaded.url
+    } else if (rawImage !== null && !(rawImage instanceof File)) {
+      throw new ApiError(400, "Invalid profile image upload")
+    }
+  }
+
+  const updated = await updateUserProfileByEmail(existing.email, updates)
+  if (!updated) {
+    throw new ApiError(404, "User not found")
+  }
+
+  return updated
 }

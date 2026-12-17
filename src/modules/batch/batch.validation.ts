@@ -1,11 +1,15 @@
 import { ObjectId } from "mongodb"
 
+import type { BatchStatus } from "../../lib/db.ts"
 import { validateImageFile } from "../../lib/imgbb.ts"
 import { ApiError } from "../../shared/api-error.ts"
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/
+const DEFAULT_PAGE = 1
+const DEFAULT_LIMIT = 10
+const MAX_LIMIT = 100
 
-export type ValidatedBatchInput = {
+export type ValidatedBatchFields = {
   cropId: ObjectId
   title: string
   description: string
@@ -15,8 +19,17 @@ export type ValidatedBatchInput = {
   pricePerKg: number
   minOrderKg: number
   deliveryCharge: number
+}
+
+export type ValidatedBatchInput = ValidatedBatchFields & {
   image: File
 }
+
+export type ValidatedBatchUpdateInput = ValidatedBatchFields & {
+  image?: File
+}
+
+export type TargetBatchStatus = "dispatched" | "delivered" | "cancelled"
 
 function readRequiredText(
   formData: FormData,
@@ -59,13 +72,7 @@ function readNumber(formData: FormData, field: string, label: string): number {
   return parsed
 }
 
-/**
- * Validates `multipart/form-data` fields for `POST /api/batches` before any
- * external ImageBB upload or database write runs.
- */
-export function validateCreateBatchFormData(
-  formData: FormData
-): ValidatedBatchInput {
+function validateBatchFields(formData: FormData): ValidatedBatchFields {
   const rawCropId = readRequiredText(formData, "cropId", "Crop", 1, 64)
   if (!OBJECT_ID_REGEX.test(rawCropId) || !ObjectId.isValid(rawCropId)) {
     throw new ApiError(400, "Invalid crop ID")
@@ -129,12 +136,6 @@ export function validateCreateBatchFormData(
     throw new ApiError(400, "Delivery charge cannot be negative")
   }
 
-  const rawImage = formData.get("image")
-  if (!(rawImage instanceof File)) {
-    throw new ApiError(400, "Batch image is required")
-  }
-  validateImageFile(rawImage)
-
   return {
     cropId: new ObjectId(rawCropId),
     title,
@@ -145,6 +146,131 @@ export function validateCreateBatchFormData(
     pricePerKg,
     minOrderKg,
     deliveryCharge,
+  }
+}
+
+/**
+ * Validates `multipart/form-data` fields for `POST /api/batches` before any
+ * external ImageBB upload or database write runs.
+ */
+export function validateCreateBatchFormData(
+  formData: FormData
+): ValidatedBatchInput {
+  const fields = validateBatchFields(formData)
+
+  const rawImage = formData.get("image")
+  if (!(rawImage instanceof File)) {
+    throw new ApiError(400, "Batch image is required")
+  }
+  validateImageFile(rawImage)
+
+  return {
+    ...fields,
     image: rawImage,
   }
+}
+
+/**
+ * Validates `multipart/form-data` fields for `PATCH /api/batches/:batchId`.
+ * Image replacement is optional; if omitted, the existing image is kept.
+ */
+export function validateUpdateBatchFormData(
+  formData: FormData
+): ValidatedBatchUpdateInput {
+  const fields = validateBatchFields(formData)
+  const rawImage = formData.get("image")
+
+  if (rawImage instanceof File && rawImage.size > 0) {
+    validateImageFile(rawImage)
+    return { ...fields, image: rawImage }
+  }
+
+  if (rawImage !== null && !(rawImage instanceof File)) {
+    throw new ApiError(400, "Invalid batch image upload")
+  }
+
+  return fields
+}
+
+export function parseBatchObjectId(rawBatchId: unknown): ObjectId {
+  if (
+    typeof rawBatchId !== "string" ||
+    !OBJECT_ID_REGEX.test(rawBatchId) ||
+    !ObjectId.isValid(rawBatchId)
+  ) {
+    throw new ApiError(400, "Invalid batch ID")
+  }
+
+  return new ObjectId(rawBatchId)
+}
+
+export function parseBatchStatusTarget(rawBody: unknown): TargetBatchStatus {
+  if (
+    typeof rawBody !== "object" ||
+    rawBody === null ||
+    Array.isArray(rawBody) ||
+    !("status" in rawBody)
+  ) {
+    throw new ApiError(400, "Target status is required")
+  }
+
+  const status = (rawBody as { status: unknown }).status
+  if (
+    status !== "dispatched" &&
+    status !== "delivered" &&
+    status !== "cancelled"
+  ) {
+    throw new ApiError(
+      400,
+      "Invalid target status. Allowed values: dispatched, delivered, cancelled"
+    )
+  }
+
+  return status
+}
+
+function parsePositiveInt(
+  value: unknown,
+  label: string,
+  fallback: number,
+  max?: number
+): number {
+  if (value === undefined) return fallback
+  if (typeof value !== "string") {
+    throw new ApiError(400, `Invalid ${label}`)
+  }
+  const parsed = Number(value)
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < 1 ||
+    (max !== undefined && parsed > max)
+  ) {
+    throw new ApiError(400, `Invalid ${label}`)
+  }
+  return parsed
+}
+
+export function parsePaginationQuery(query: Record<string, unknown>): {
+  page: number
+  limit: number
+} {
+  return {
+    page: parsePositiveInt(query.page, "page number", DEFAULT_PAGE),
+    limit: parsePositiveInt(query.limit, "limit", DEFAULT_LIMIT, MAX_LIMIT),
+  }
+}
+
+export function parseBatchStatusFilter(
+  value: unknown
+): BatchStatus | undefined {
+  if (value === undefined) return undefined
+  if (
+    value !== "open" &&
+    value !== "dispatched" &&
+    value !== "delivered" &&
+    value !== "cancelled"
+  ) {
+    throw new ApiError(400, "Invalid batch status filter")
+  }
+  return value
 }

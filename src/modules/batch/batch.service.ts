@@ -1,10 +1,61 @@
-import { type StoredBatch } from "../../lib/db.ts"
+import { type BatchStatus, type StoredBatch } from "../../lib/db.ts"
 import { uploadImageToImgBB } from "../../lib/imgbb.ts"
 import { ApiError } from "../../shared/api-error.ts"
 import type { AuthenticatedOperator } from "../../types/express.d.ts"
 import { findActiveCropById } from "../crop/crop.repository.ts"
-import { insertBatch } from "./batch.repository.ts"
-import { validateCreateBatchFormData } from "./batch.validation.ts"
+import {
+  countConfirmedOrdersForBatch,
+  deleteOpenBatch,
+  findBatchById,
+  findBatchOrders,
+  findOperatorBatches,
+  insertBatch,
+  transitionBatchStatusWithOrders,
+  updateOpenBatch,
+} from "./batch.repository.ts"
+import type {
+  BatchOrderListResult,
+  BatchStatusUpdateResult,
+  OperatorBatchListResult,
+  OperatorBatchSummary,
+} from "./batch.types.ts"
+import {
+  parseBatchObjectId,
+  parseBatchStatusFilter,
+  parseBatchStatusTarget,
+  parsePaginationQuery,
+  validateCreateBatchFormData,
+  validateUpdateBatchFormData,
+  type TargetBatchStatus,
+} from "./batch.validation.ts"
+
+const ALLOWED_STATUS_TRANSITIONS: Record<
+  BatchStatus,
+  readonly TargetBatchStatus[]
+> = {
+  open: ["dispatched", "cancelled"],
+  dispatched: ["delivered"],
+  delivered: [],
+  cancelled: [],
+}
+
+async function getOwnedBatchOrThrow(
+  rawBatchId: unknown,
+  operatorEmail: string
+): Promise<StoredBatch> {
+  const batchId = parseBatchObjectId(rawBatchId)
+  const batch = await findBatchById(batchId)
+
+  if (!batch) {
+    throw new ApiError(404, "Harvest batch not found")
+  }
+
+  if (batch.operatorEmail !== operatorEmail) {
+    throw new ApiError(403, "You do not have permission to access this batch")
+  }
+
+  return batch
+}
 
 /**
  * Validates batch input, confirms the selected crop is active, uploads the
@@ -61,5 +112,206 @@ export async function createBatch(
       { deleteUrl: uploaded.deleteUrl }
     )
     throw error
+  }
+}
+
+/** Lists paginated batches belonging to the authenticated operator. */
+export async function getOperatorBatches(
+  query: Record<string, unknown>,
+  operatorEmail: string
+): Promise<OperatorBatchListResult> {
+  const { page, limit } = parsePaginationQuery(query)
+  const status = parseBatchStatusFilter(query.status)
+
+  const { batches, total } = await findOperatorBatches({
+    operatorEmail,
+    status,
+    page,
+    limit,
+  })
+
+  return {
+    batches,
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    },
+  }
+}
+
+/** Fetches a single batch owned by the authenticated operator with sold/delete info. */
+export async function getOperatorBatchById(
+  rawBatchId: unknown,
+  operatorEmail: string
+): Promise<OperatorBatchSummary> {
+  const batch = await getOwnedBatchOrThrow(rawBatchId, operatorEmail)
+  const confirmedOrdersCount = await countConfirmedOrdersForBatch(batch._id)
+  const soldKg = Math.max(0, batch.totalKg - batch.availableKg)
+
+  return {
+    ...batch,
+    soldKg,
+    confirmedOrdersCount,
+    canDelete: batch.status === "open" && confirmedOrdersCount === 0,
+  }
+}
+
+/**
+ * Updates an `open` batch owned by the operator. Preserves `soldKg` when
+ * recalculating `availableKg = newTotalKg - soldKg`, and rejects reducing
+ * `totalKg` below `soldKg`.
+ */
+export async function updateOperatorBatch(
+  rawBatchId: unknown,
+  formData: FormData,
+  operator: AuthenticatedOperator
+): Promise<OperatorBatchSummary> {
+  const existing = await getOwnedBatchOrThrow(rawBatchId, operator.email)
+
+  if (existing.status !== "open") {
+    throw new ApiError(409, "Only open batches can be edited")
+  }
+
+  const validated = validateUpdateBatchFormData(formData)
+  const soldKg = Math.max(0, existing.totalKg - existing.availableKg)
+
+  if (validated.totalKg < soldKg) {
+    throw new ApiError(
+      400,
+      `Total kg cannot be less than the quantity already sold (${soldKg} kg)`
+    )
+  }
+
+  const crop = await findActiveCropById(validated.cropId)
+  if (!crop) {
+    throw new ApiError(400, "Selected crop does not exist or is inactive")
+  }
+
+  const imageUrl = validated.image
+    ? (await uploadImageToImgBB(validated.image)).url
+    : existing.image
+
+  const availableKg = validated.totalKg - soldKg
+
+  const updated = await updateOpenBatch(existing._id, operator.email, {
+    cropId: crop._id,
+    cropName: crop.name,
+    category: crop.category,
+    title: validated.title,
+    description: validated.description,
+    image: imageUrl,
+    district: validated.district,
+    harvestDate: validated.harvestDate,
+    totalKg: validated.totalKg,
+    availableKg,
+    pricePerKg: validated.pricePerKg,
+    minOrderKg: validated.minOrderKg,
+    deliveryCharge: validated.deliveryCharge,
+    updatedAt: new Date(),
+  })
+
+  if (!updated) {
+    throw new ApiError(409, "Batch could not be updated because it is no longer open")
+  }
+
+  const confirmedOrdersCount = await countConfirmedOrdersForBatch(updated._id)
+
+  return {
+    ...updated,
+    soldKg,
+    confirmedOrdersCount,
+    canDelete: updated.status === "open" && confirmedOrdersCount === 0,
+  }
+}
+
+/**
+ * Deletes an `open` batch owned by the operator only when no `confirmed`
+ * orders exist in the `orders` collection.
+ */
+export async function deleteOperatorBatch(
+  rawBatchId: unknown,
+  operatorEmail: string
+): Promise<StoredBatch> {
+  const existing = await getOwnedBatchOrThrow(rawBatchId, operatorEmail)
+
+  if (existing.status !== "open") {
+    throw new ApiError(
+      409,
+      `Cannot delete a batch with status "${existing.status}"`
+    )
+  }
+
+  const confirmedCount = await countConfirmedOrdersForBatch(existing._id)
+  if (confirmedCount > 0) {
+    throw new ApiError(
+      409,
+      `Cannot delete batch because it has ${confirmedCount} confirmed order(s)`
+    )
+  }
+
+  const deleted = await deleteOpenBatch(existing._id, operatorEmail)
+  if (!deleted) {
+    throw new ApiError(409, "Batch could not be deleted")
+  }
+
+  return deleted
+}
+
+/**
+ * Enforces the Batch Status Rules state machine (`open -> dispatched | cancelled`,
+ * `dispatched -> delivered`; `delivered` and `cancelled` are final) and
+ * cascades matching order status/payment updates inside a transaction.
+ */
+export async function updateOperatorBatchStatus(
+  rawBatchId: unknown,
+  rawBody: unknown,
+  operatorEmail: string
+): Promise<BatchStatusUpdateResult> {
+  const existing = await getOwnedBatchOrThrow(rawBatchId, operatorEmail)
+  const targetStatus = parseBatchStatusTarget(rawBody)
+
+  const allowedTargets = ALLOWED_STATUS_TRANSITIONS[existing.status]
+  if (!allowedTargets.includes(targetStatus)) {
+    throw new ApiError(
+      409,
+      `Cannot change batch status from "${existing.status}" to "${targetStatus}"`
+    )
+  }
+
+  const result = await transitionBatchStatusWithOrders(
+    existing._id,
+    operatorEmail,
+    existing.status,
+    targetStatus
+  )
+
+  if (!result) {
+    throw new ApiError(409, "Batch status changed concurrently; please refresh")
+  }
+
+  return result
+}
+
+/** Lists paginated orders for a batch owned by the authenticated operator. */
+export async function getOperatorBatchOrders(
+  rawBatchId: unknown,
+  query: Record<string, unknown>,
+  operatorEmail: string
+): Promise<BatchOrderListResult> {
+  const batch = await getOwnedBatchOrThrow(rawBatchId, operatorEmail)
+  const { page, limit } = parsePaginationQuery(query)
+
+  const { orders, total } = await findBatchOrders(batch._id, page, limit)
+
+  return {
+    orders,
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    },
   }
 }

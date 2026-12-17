@@ -12,18 +12,31 @@ import {
 
 export type UserRole = "admin" | "operator" | "user"
 
-/** The safe user shape returned to the admin dashboard. */
+/** The safe user shape returned to the admin dashboard and profile view. */
 export type UserSummary = {
   _id: ObjectId
   name: string
   email: string
   role: string
+  image?: string | null
   phone?: string | null
   district?: string | null
+  address?: string | null
+  farmName?: string | null
   isVerified: boolean
   emailVerified: boolean
   createdAt: Date
   updatedAt?: Date
+}
+
+export type ProfileUpdateFields = {
+  name?: string
+  image?: string
+  phone?: string | null
+  district?: string | null
+  address?: string | null
+  farmName?: string | null
+  updatedAt: Date
 }
 
 export type UserListParams = {
@@ -44,8 +57,11 @@ const USER_PROJECTION = {
   name: 1,
   email: 1,
   role: 1,
+  image: 1,
   phone: 1,
   district: 1,
+  address: 1,
+  farmName: 1,
   isVerified: 1,
   emailVerified: 1,
   createdAt: 1,
@@ -103,6 +119,28 @@ export async function findUserById(
   return users.findOne<UserSummary>(
     { _id: userId },
     { projection: USER_PROJECTION }
+  )
+}
+
+/** Fetches a single user by email using the safe projection. */
+export async function findUserByEmail(
+  email: string
+): Promise<UserSummary | null> {
+  return users.findOne<UserSummary>({ email }, { projection: USER_PROJECTION })
+}
+
+/** Updates only allowed profile fields for the authenticated user. */
+export async function updateUserProfileByEmail(
+  email: string,
+  updates: ProfileUpdateFields
+): Promise<UserSummary | null> {
+  return users.findOneAndUpdate(
+    { email },
+    { $set: updates },
+    {
+      returnDocument: "after",
+      projection: USER_PROJECTION,
+    }
   )
 }
 

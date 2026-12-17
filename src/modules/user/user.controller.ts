@@ -1,10 +1,53 @@
+import { ApiError } from "../../shared/api-error.ts"
 import { ApiResponse } from "../../shared/api-response.ts"
 import { asyncHandler } from "../../shared/async-handler.ts"
+import { parseMultipartFormData } from "../../shared/multipart.ts"
 import {
   deleteUser,
+  getMyProfile,
   getUsers,
   setOperatorVerification,
+  updateMyProfile,
 } from "./user.service.ts"
+
+/** GET /api/users/me — returns the authenticated user's profile. */
+export const getMyProfileController = asyncHandler(async (req, res) => {
+  const profile = await getMyProfile(req.user?.email)
+
+  const response = new ApiResponse(
+    200,
+    "Profile retrieved successfully",
+    profile
+  )
+  response.send(res)
+})
+
+/** PATCH /api/users/me — updates the authenticated user's editable profile fields. */
+export const updateMyProfileController = asyncHandler(async (req, res) => {
+  const contentType = req.headers["content-type"] ?? ""
+  let payload: FormData | Record<string, unknown>
+
+  if (contentType.includes("multipart/form-data")) {
+    payload = await parseMultipartFormData(req)
+  } else if (
+    typeof req.body === "object" &&
+    req.body !== null &&
+    !Array.isArray(req.body)
+  ) {
+    payload = req.body as Record<string, unknown>
+  } else {
+    throw new ApiError(400, "Invalid request body")
+  }
+
+  const updated = await updateMyProfile(req.user?.email, payload)
+
+  const response = new ApiResponse(
+    200,
+    "Profile updated successfully",
+    updated
+  )
+  response.send(res)
+})
 
 /**
  * GET /api/users — reads the query string, delegates validation and data
