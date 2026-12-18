@@ -100,6 +100,9 @@ export type StoredOrder = {
   paymentStatus: PaymentStatus
   tranId: string
   idempotencyKey?: string
+  stripeSessionId?: string
+  stripePaymentIntentId?: string
+  processedStripeEventIds?: string[]
   createdAt: Date
   updatedAt?: Date
 }
@@ -112,6 +115,9 @@ export type StoredPayment = {
   batchId: ObjectId
   tranId: string
   valId?: string
+  stripeSessionId?: string
+  stripePaymentIntentId?: string
+  stripeEventId?: string
   amount: number
   currency: string
   status: PaymentRecordStatus

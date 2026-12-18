@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 
 import type { StoredOrder } from "../../lib/db.ts"
-import { initSSLCommerzPayment } from "../../lib/sslcommerz.ts"
+import { createStripeCheckoutSession } from "../../lib/stripe.ts"
 import { ApiError } from "../../shared/api-error.ts"
 import type { PaginationMeta } from "../../shared/api-response.ts"
 import type { AuthenticatedBuyer } from "../../types/express.d.ts"
@@ -13,6 +13,7 @@ import {
   findOrdersByBuyer,
   findPendingOrderByIdempotencyKey,
   insertOrder,
+  updateOrderStripeSession,
 } from "./order.repository.ts"
 import {
   parseOrderObjectId,
@@ -22,6 +23,8 @@ import {
 
 export type PreOrderResult = {
   order: StoredOrder
+  checkoutUrl: string
+  sessionId: string
   gatewayUrl: string
 }
 
@@ -33,12 +36,12 @@ function generateTranId(): string {
 /**
  * Creates a pending pre-order with server-calculated subtotal & totalAmount,
  * enforces all batch eligibility & quantity rules, prevents duplicate submits
- * via `idempotencyKey`, and initiates SSLCommerz hosted checkout.
+ * via `idempotencyKey`, and initiates a Stripe Checkout Session.
  *
  * Inventory Strategy (Challenge 4):
  * Stock (`availableKg`) is NOT decremented at order creation. It is decremented
- * atomically upon server-side SSLCommerz Validation API confirmation inside
- * a MongoDB transaction. If stock runs out before validation, the order is
+ * atomically upon verified Stripe webhook confirmation inside a MongoDB
+ * transaction. If stock runs out before webhook confirmation, the order is
  * marked `cancelled` + `refund_pending` while preserving the VALID payment.
  */
 export async function createPreOrder(
@@ -53,20 +56,28 @@ export async function createPreOrder(
       input.idempotencyKey
     )
     if (existingPending) {
-      const gatewayUrl = await initSSLCommerzPayment({
+      const session = await createStripeCheckoutSession({
+        orderId: String(existingPending._id),
         tranId: existingPending.tranId,
+        batchId: String(existingPending.batchId),
+        batchTitle: existingPending.batchTitle,
+        cropName: existingPending.cropName,
+        quantityKg: existingPending.quantityKg,
         totalAmount: existingPending.totalAmount,
-        productName: existingPending.batchTitle,
-        productCategory: existingPending.cropName,
-        buyerName: existingPending.buyerName,
         buyerEmail: existingPending.buyerEmail,
-        buyerPhone: existingPending.buyerPhone ?? input.buyerPhone,
-        deliveryAddress:
-          existingPending.deliveryAddress ?? input.deliveryAddress,
-        deliveryDistrict:
-          existingPending.deliveryDistrict ?? input.deliveryDistrict,
+        idempotencyKey: input.idempotencyKey,
       })
-      return { order: existingPending, gatewayUrl }
+      await updateOrderStripeSession(
+        existingPending._id,
+        session.sessionId,
+        session.paymentIntentId
+      )
+      return {
+        order: existingPending,
+        checkoutUrl: session.checkoutUrl,
+        sessionId: session.sessionId,
+        gatewayUrl: session.checkoutUrl,
+      }
     }
   }
 
@@ -135,19 +146,29 @@ export async function createPreOrder(
     updatedAt: now,
   })
 
-  const gatewayUrl = await initSSLCommerzPayment({
+  const session = await createStripeCheckoutSession({
+    orderId: String(order._id),
     tranId: order.tranId,
+    batchId: String(batch._id),
+    batchTitle: batch.title,
+    cropName: batch.cropName,
+    quantityKg: order.quantityKg,
     totalAmount: order.totalAmount,
-    productName: batch.title,
-    productCategory: batch.category,
-    buyerName: buyer.name,
     buyerEmail: buyer.email,
-    buyerPhone: input.buyerPhone,
-    deliveryAddress: input.deliveryAddress,
-    deliveryDistrict: input.deliveryDistrict,
+    idempotencyKey: input.idempotencyKey,
   })
+  await updateOrderStripeSession(
+    order._id,
+    session.sessionId,
+    session.paymentIntentId
+  )
 
-  return { order, gatewayUrl }
+  return {
+    order,
+    checkoutUrl: session.checkoutUrl,
+    sessionId: session.sessionId,
+    gatewayUrl: session.checkoutUrl,
+  }
 }
 
 export async function getMyOrders(

@@ -51,6 +51,23 @@ export async function findPendingOrderByIdempotencyKey(
   })
 }
 
+export async function updateOrderStripeSession(
+  orderId: ObjectId,
+  stripeSessionId: string,
+  stripePaymentIntentId?: string
+): Promise<void> {
+  await ordersCollection.updateOne(
+    { _id: { $in: idVariants(orderId) } as unknown as ObjectId },
+    {
+      $set: {
+        stripeSessionId,
+        ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+        updatedAt: new Date(),
+      },
+    }
+  )
+}
+
 export async function findOrdersByBuyer(params: {
   buyerEmail: string
   status?: OrderStatus

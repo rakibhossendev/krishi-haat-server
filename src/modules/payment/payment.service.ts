@@ -1,26 +1,47 @@
-import { env } from "../../config/env.config.ts"
-import type { PaymentRecordStatus, StoredPayment } from "../../lib/db.ts"
-import { validateSSLCommerzPayment } from "../../lib/sslcommerz.ts"
+import { ObjectId } from "mongodb"
+
+import {
+  constructStripeWebhookEvent,
+  createStripeCheckoutSession,
+  toStripeMinorAmount,
+  type Stripe,
+} from "../../lib/stripe.ts"
+import type {
+  PaymentRecordStatus,
+  StoredOrder,
+  StoredPayment,
+} from "../../lib/db.ts"
 import { ApiError } from "../../shared/api-error.ts"
 import type { PaginationMeta } from "../../shared/api-response.ts"
+import type { AuthenticatedBuyer } from "../../types/express.d.ts"
+import { findBatchById } from "../batch/batch.repository.ts"
+import { updateOrderStripeSession } from "../order/order.repository.ts"
 import {
   confirmPaymentAndDecrementStock,
   findAdminPayments,
   findBuyerPayments,
+  findOrderById,
   findOrderByTranId,
-  findValidPaymentByOrderIdOrValId,
+  recordRefundEvent,
   recordUnsuccessfulPayment,
 } from "./payment.repository.ts"
 
 const DEFAULT_PAGE = 1
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 100
-const VALIDATION_MAX_RETRIES = 3
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/
 
 export type AdminPaymentListResult = {
   payments: StoredPayment[]
   totalValidRevenue: number
   pagination: PaginationMeta
+}
+
+export type CheckoutSessionResult = {
+  orderId: string
+  tranId: string
+  sessionId: string
+  checkoutUrl: string
 }
 
 function parsePaymentStatus(value: unknown): PaymentRecordStatus | undefined {
@@ -52,191 +73,276 @@ function parsePositiveInt(
   return parsed
 }
 
-function buildClientRedirect(
-  path: string,
-  params: Record<string, string | undefined>
-): string {
-  const base = env.CLIENT_SIDE_BASE_URL.replace(/\/$/, "")
-  const qs = new URLSearchParams()
-  for (const [k, v] of Object.entries(params)) {
-    if (v) qs.set(k, v)
+/**
+ * Initiates a Stripe Checkout Session for an existing pending order owned by
+ * the authenticated buyer. Never trusts client-submitted amounts or statuses.
+ */
+export async function initiateCheckoutForOrder(
+  rawBody: unknown,
+  buyer: AuthenticatedBuyer
+): Promise<CheckoutSessionResult> {
+  if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) {
+    throw new ApiError(400, "Invalid request body")
   }
-  const query = qs.toString()
-  return query ? `${base}${path}?${query}` : `${base}${path}`
+
+  const rawOrderId = (rawBody as Record<string, unknown>).orderId
+  if (
+    typeof rawOrderId !== "string" ||
+    !OBJECT_ID_REGEX.test(rawOrderId) ||
+    !ObjectId.isValid(rawOrderId)
+  ) {
+    throw new ApiError(400, "Invalid orderId")
+  }
+
+  const order = await findOrderById(new ObjectId(rawOrderId))
+  if (!order || order.buyerEmail !== buyer.email) {
+    throw new ApiError(404, "Order not found")
+  }
+
+  if (order.status !== "pending" || order.paymentStatus !== "unpaid") {
+    throw new ApiError(
+      409,
+      `Order is ${order.status} (${order.paymentStatus}) and cannot be paid`
+    )
+  }
+
+  const batch = await findBatchById(order.batchId)
+  if (!batch || batch.status !== "open") {
+    throw new ApiError(409, "This harvest batch is no longer open for payment")
+  }
+
+  if (batch.availableKg < order.quantityKg) {
+    throw new ApiError(409, `Only ${batch.availableKg} kg available in this batch`)
+  }
+
+  const session = await createStripeCheckoutSession({
+    orderId: String(order._id),
+    tranId: order.tranId,
+    batchId: String(order.batchId),
+    batchTitle: order.batchTitle,
+    cropName: order.cropName,
+    quantityKg: order.quantityKg,
+    totalAmount: order.totalAmount,
+    buyerEmail: buyer.email,
+    idempotencyKey: `checkout_${String(order._id)}_${order.tranId}`,
+  })
+
+  await updateOrderStripeSession(
+    order._id,
+    session.sessionId,
+    session.paymentIntentId
+  )
+
+  return {
+    orderId: String(order._id),
+    tranId: order.tranId,
+    sessionId: session.sessionId,
+    checkoutUrl: session.checkoutUrl,
+  }
 }
 
-async function validateWithRetry(valId: string) {
-  let lastError: unknown
-  for (let attempt = 1; attempt <= VALIDATION_MAX_RETRIES; attempt += 1) {
-    try {
-      return await validateSSLCommerzPayment(valId)
-    } catch (error) {
-      lastError = error
-      if (attempt < VALIDATION_MAX_RETRIES) {
-        await new Promise((r) => setTimeout(r, attempt * 300))
-      }
-    }
+async function resolveOrderFromMetadata(
+  metadata: Stripe.Metadata | null | undefined
+): Promise<StoredOrder | null> {
+  const orderId = metadata?.orderId?.trim()
+  const tranId = metadata?.tranId?.trim()
+
+  if (orderId && OBJECT_ID_REGEX.test(orderId) && ObjectId.isValid(orderId)) {
+    const byId = await findOrderById(new ObjectId(orderId))
+    if (byId) return byId
   }
-  throw lastError
+
+  if (tranId) {
+    return findOrderByTranId(tranId)
+  }
+
+  return null
 }
 
-export type VerifiedCallbackOutcome = {
-  redirectUrl: string
-  status:
-    | "valid"
-    | "soldout"
-    | "unverified"
-    | "invalid"
-    | "failed"
-    | "cancelled"
+function validateOrderMetadataConsistency(
+  order: StoredOrder,
+  metadata: Stripe.Metadata | null | undefined
+): boolean {
+  if (metadata?.orderId && metadata.orderId !== String(order._id)) {
+    return false
+  }
+  if (metadata?.tranId && metadata.tranId !== order.tranId) {
+    return false
+  }
+  if (
+    metadata?.buyerEmail &&
+    metadata.buyerEmail.toLowerCase() !== order.buyerEmail.toLowerCase()
+  ) {
+    return false
+  }
+  return true
 }
 
 /**
- * Shared server-side verification for both `success` redirect and `ipn` webhook.
- * Never trusts client/callback amounts or statuses directly — always calls
- * SSLCommerz Validation API and matches `tranId`, `amount`, and `currency`.
+ * Verifies Stripe webhook signature and processes supported payment lifecycle
+ * events idempotently inside MongoDB transactions.
  */
-export async function processSuccessOrIpnCallback(params: {
-  tranId?: string
-  valId?: string
-}): Promise<VerifiedCallbackOutcome> {
-  const tranId = params.tranId?.trim()
-  const valId = params.valId?.trim()
+export async function handleStripeWebhookEvent(
+  rawBody: Buffer,
+  signatureHeader: string | undefined
+): Promise<{ received: true; eventType: string; outcome: string }> {
+  if (!signatureHeader || signatureHeader.trim().length === 0) {
+    throw new ApiError(400, "Missing stripe-signature header")
+  }
 
-  if (!tranId || !valId) {
-    return {
-      status: "invalid",
-      redirectUrl: buildClientRedirect("/payment/fail", {
-        reason: "missing_params",
-      }),
+  const event = constructStripeWebhookEvent(rawBody, signatureHeader)
+
+  switch (event.type) {
+    case "checkout.session.completed": {
+      const session = event.data.object as Stripe.Checkout.Session
+      if (session.payment_status !== "paid") {
+        return {
+          received: true,
+          eventType: event.type,
+          outcome: "awaiting_payment",
+        }
+      }
+
+      const order = await resolveOrderFromMetadata(session.metadata)
+      if (!order) {
+        return { received: true, eventType: event.type, outcome: "order_not_found" }
+      }
+
+      if (!validateOrderMetadataConsistency(order, session.metadata)) {
+        throw new ApiError(400, "Webhook metadata does not match stored order")
+      }
+
+      const expectedMinor = toStripeMinorAmount(order.totalAmount)
+      if (
+        session.amount_total !== expectedMinor ||
+        session.currency?.toLowerCase() !== "bdt"
+      ) {
+        throw new ApiError(400, "Webhook amount or currency mismatch")
+      }
+
+      const paymentIntentId =
+        typeof session.payment_intent === "string"
+          ? session.payment_intent
+          : session.payment_intent?.id
+
+      if (
+        order.stripePaymentIntentId &&
+        paymentIntentId &&
+        order.stripePaymentIntentId !== paymentIntentId
+      ) {
+        throw new ApiError(400, "PaymentIntent mismatch for order")
+      }
+
+      const result = await confirmPaymentAndDecrementStock({
+        order,
+        valId: paymentIntentId ?? session.id,
+        cardType: "Stripe Checkout",
+        amount: order.totalAmount,
+        currency: "BDT",
+        stripeSessionId: session.id,
+        stripePaymentIntentId: paymentIntentId,
+        stripeEventId: event.id,
+      })
+
+      return { received: true, eventType: event.type, outcome: result.outcome }
     }
-  }
 
-  const order = await findOrderByTranId(tranId)
-  if (!order) {
-    return {
-      status: "invalid",
-      redirectUrl: buildClientRedirect("/payment/fail", {
-        tranId,
-        reason: "order_not_found",
-      }),
+    case "payment_intent.succeeded": {
+      const intent = event.data.object as Stripe.PaymentIntent
+      const order = await resolveOrderFromMetadata(intent.metadata)
+      if (!order) {
+        return { received: true, eventType: event.type, outcome: "order_not_found" }
+      }
+
+      if (!validateOrderMetadataConsistency(order, intent.metadata)) {
+        throw new ApiError(400, "PaymentIntent metadata mismatch")
+      }
+
+      const expectedMinor = toStripeMinorAmount(order.totalAmount)
+      if (
+        intent.amount_received !== expectedMinor ||
+        intent.currency?.toLowerCase() !== "bdt"
+      ) {
+        throw new ApiError(400, "PaymentIntent amount or currency mismatch")
+      }
+
+      if (
+        order.stripePaymentIntentId &&
+        order.stripePaymentIntentId !== intent.id
+      ) {
+        throw new ApiError(400, "PaymentIntent ID mismatch for order")
+      }
+
+      const result = await confirmPaymentAndDecrementStock({
+        order,
+        valId: intent.id,
+        cardType: "Stripe Card",
+        amount: order.totalAmount,
+        currency: "BDT",
+        stripePaymentIntentId: intent.id,
+        stripeEventId: event.id,
+      })
+
+      return { received: true, eventType: event.type, outcome: result.outcome }
     }
-  }
 
-  // Idempotency guard (S9): already confirmed or cancelled-refund-pending
-  const existingValid = await findValidPaymentByOrderIdOrValId(
-    order._id,
-    valId
-  )
-  if (existingValid || order.status === "confirmed") {
-    const isSoldOut = order.paymentStatus === "refund_pending"
-    return {
-      status: isSoldOut ? "soldout" : "valid",
-      redirectUrl: buildClientRedirect("/payment/success", {
-        status: isSoldOut ? "soldout" : "valid",
-        tranId: order.tranId,
-        orderId: String(order._id),
-      }),
+    case "checkout.session.expired": {
+      const session = event.data.object as Stripe.Checkout.Session
+      const order = await resolveOrderFromMetadata(session.metadata)
+      if (!order) {
+        return { received: true, eventType: event.type, outcome: "order_not_found" }
+      }
+
+      await recordUnsuccessfulPayment({
+        order,
+        status: "CANCELLED",
+        cardType: "Stripe Checkout",
+        stripeSessionId: session.id,
+        stripeEventId: event.id,
+      })
+
+      return { received: true, eventType: event.type, outcome: "expired" }
     }
-  }
 
-  let validation
-  try {
-    validation = await validateWithRetry(valId)
-  } catch (error) {
-    console.error("[payment] Validation API unreachable after retries:", error)
-    return {
-      status: "unverified",
-      redirectUrl: buildClientRedirect("/payment/success", {
-        status: "unverified",
-        tranId: order.tranId,
-        orderId: String(order._id),
-      }),
+    case "payment_intent.payment_failed": {
+      const intent = event.data.object as Stripe.PaymentIntent
+      const order = await resolveOrderFromMetadata(intent.metadata)
+      if (!order) {
+        return { received: true, eventType: event.type, outcome: "order_not_found" }
+      }
+
+      await recordUnsuccessfulPayment({
+        order,
+        status: "FAILED",
+        cardType: "Stripe Card",
+        stripePaymentIntentId: intent.id,
+        stripeEventId: event.id,
+      })
+
+      return { received: true, eventType: event.type, outcome: "failed" }
     }
-  }
 
-  const isStatusOk =
-    validation.status === "VALID" || validation.status === "VALIDATED"
-  const isTranMatch = validation.tranId === order.tranId
-  const isAmountMatch = Math.abs(validation.amount - order.totalAmount) <= 0.01
-  const isCurrencyMatch = validation.currency === "BDT"
+    case "charge.refunded": {
+      const charge = event.data.object as Stripe.Charge
+      const order = await resolveOrderFromMetadata(charge.metadata)
+      if (!order) {
+        return { received: true, eventType: event.type, outcome: "order_not_found" }
+      }
 
-  if (!isStatusOk || !isTranMatch || !isAmountMatch || !isCurrencyMatch) {
-    console.warn("[payment] Validation mismatch:", {
-      tranId: order.tranId,
-      isStatusOk,
-      isTranMatch,
-      isAmountMatch,
-      isCurrencyMatch,
-    })
-    return {
-      status: "invalid",
-      redirectUrl: buildClientRedirect("/payment/fail", {
-        tranId: order.tranId,
-        reason: "validation_mismatch",
-      }),
+      await recordRefundEvent({ order, stripeEventId: event.id })
+      return { received: true, eventType: event.type, outcome: "refund_recorded" }
     }
+
+    default:
+      return { received: true, eventType: event.type, outcome: "ignored" }
   }
-
-  const result = await confirmPaymentAndDecrementStock({
-    order,
-    valId: validation.valId,
-    cardType: validation.cardType,
-    amount: order.totalAmount,
-    currency: "BDT",
-  })
-
-  if (result.outcome === "sold_out") {
-    return {
-      status: "soldout",
-      redirectUrl: buildClientRedirect("/payment/success", {
-        status: "soldout",
-        tranId: order.tranId,
-        orderId: String(order._id),
-      }),
-    }
-  }
-
-  return {
-    status: "valid",
-    redirectUrl: buildClientRedirect("/payment/success", {
-      status: "valid",
-      tranId: order.tranId,
-      orderId: String(order._id),
-    }),
-  }
-}
-
-export async function processFailOrCancelCallback(params: {
-  tranId?: string
-  kind: "fail" | "cancel"
-  cardType?: string
-}): Promise<string> {
-  const tranId = params.tranId?.trim()
-  const targetPath =
-    params.kind === "fail" ? "/payment/fail" : "/payment/cancel"
-
-  if (!tranId) {
-    return buildClientRedirect(targetPath, {})
-  }
-
-  const order = await findOrderByTranId(tranId)
-  if (order) {
-    await recordUnsuccessfulPayment({
-      order,
-      status: params.kind === "fail" ? "FAILED" : "CANCELLED",
-      cardType: params.cardType,
-    })
-  }
-
-  return buildClientRedirect(targetPath, { tranId })
 }
 
 export async function getMyPayments(
   query: Record<string, unknown>,
   buyerEmail: string
 ): Promise<{ payments: StoredPayment[]; pagination: PaginationMeta }> {
-  const page = parsePositiveInt(query.page, "page number", DEFAULT_PAGE)
+  const page = parsePositiveInt(query.page, "page", DEFAULT_PAGE)
   const limit = parsePositiveInt(query.limit, "limit", DEFAULT_LIMIT, MAX_LIMIT)
 
   const { payments, total } = await findBuyerPayments(buyerEmail, page, limit)
@@ -252,17 +358,14 @@ export async function getMyPayments(
   }
 }
 
-/** Lists all payment transactions + total VALID revenue for Admin. */
 export async function getAdminPayments(
   query: Record<string, unknown>
 ): Promise<AdminPaymentListResult> {
   const status = parsePaymentStatus(query.status)
-  const page = parsePositiveInt(query.page, "page number", DEFAULT_PAGE)
-  const limit = parsePositiveInt(query.limit, "limit", DEFAULT_LIMIT, MAX_LIMIT)
   const search =
-    typeof query.search === "string" && query.search.trim().length > 0
-      ? query.search.trim()
-      : undefined
+    typeof query.search === "string" ? query.search.trim() : undefined
+  const page = parsePositiveInt(query.page, "page", DEFAULT_PAGE)
+  const limit = parsePositiveInt(query.limit, "limit", DEFAULT_LIMIT, MAX_LIMIT)
 
   const { payments, total, totalValidRevenue } = await findAdminPayments({
     status,

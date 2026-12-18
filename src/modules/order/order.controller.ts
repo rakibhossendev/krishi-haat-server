@@ -7,7 +7,7 @@ import {
   getMyOrders,
 } from "./order.service.ts"
 
-/** POST /api/orders/pre-order (and POST /api/orders) — creates pending order & SSLCommerz session. */
+/** POST /api/orders/pre-order (and POST /api/orders) — creates pending order & Stripe Checkout session. */
 export const createPreOrderController = asyncHandler(async (req, res) => {
   if (!req.buyer) {
     throw new ApiError(403, "Forbidden")

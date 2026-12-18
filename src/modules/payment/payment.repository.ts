@@ -56,6 +56,14 @@ async function runInTransaction<T>(
   }
 }
 
+export async function findOrderById(
+  orderId: ObjectId
+): Promise<StoredOrder | null> {
+  return ordersCollection.findOne({
+    _id: { $in: idVariants(orderId) } as unknown as ObjectId,
+  })
+}
+
 export async function findOrderByTranId(
   tranId: string
 ): Promise<StoredOrder | null> {
@@ -88,12 +96,45 @@ export async function confirmPaymentAndDecrementStock(params: {
   cardType: string
   amount: number
   currency: string
-}): Promise<{ outcome: "confirmed" | "sold_out" | "already_processed" }> {
-  const { order, valId, cardType, amount, currency } = params
+  stripeSessionId?: string
+  stripePaymentIntentId?: string
+  stripeEventId?: string
+}): Promise<{
+  outcome:
+    | "confirmed"
+    | "sold_out"
+    | "already_processed"
+    | "ineligible_order"
+}> {
+  const {
+    order,
+    valId,
+    cardType,
+    amount,
+    currency,
+    stripeSessionId,
+    stripePaymentIntentId,
+    stripeEventId,
+  } = params
   const now = new Date()
 
   return runInTransaction(async (session) => {
     const sessionOpt = session ? { session } : undefined
+
+    const currentOrder = await ordersCollection.findOne(
+      { _id: { $in: idVariants(order._id) } as unknown as ObjectId },
+      sessionOpt
+    )
+    if (!currentOrder) {
+      return { outcome: "ineligible_order" }
+    }
+
+    if (
+      stripeEventId &&
+      currentOrder.processedStripeEventIds?.includes(stripeEventId)
+    ) {
+      return { outcome: "already_processed" }
+    }
 
     // Idempotency check inside transaction
     const existingValid = await paymentsCollection.findOne(
@@ -104,6 +145,7 @@ export async function confirmPaymentAndDecrementStock(params: {
             status: "VALID",
           },
           { valId, status: "VALID" },
+          ...(stripeEventId ? [{ stripeEventId }] : []),
         ],
       },
       sessionOpt
@@ -112,12 +154,20 @@ export async function confirmPaymentAndDecrementStock(params: {
       return { outcome: "already_processed" }
     }
 
+    // Never mark cancelled/failed/non-pending orders as paid
+    if (currentOrder.status !== "pending") {
+      return { outcome: "ineligible_order" }
+    }
+
     const paymentDoc: StoredPayment = {
       _id: new ObjectId(),
       orderId: order._id,
       batchId: order.batchId,
       tranId: order.tranId,
       valId,
+      ...(stripeSessionId ? { stripeSessionId } : {}),
+      ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+      ...(stripeEventId ? { stripeEventId } : {}),
       amount,
       currency,
       status: "VALID",
@@ -143,6 +193,11 @@ export async function confirmPaymentAndDecrementStock(params: {
       { returnDocument: "after", ...sessionOpt }
     )
 
+    const stripeRefs = {
+      ...(stripeSessionId ? { stripeSessionId } : {}),
+      ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+    }
+
     if (!decrementedBatch) {
       await ordersCollection.updateOne(
         { _id: { $in: idVariants(order._id) } as unknown as ObjectId },
@@ -150,8 +205,12 @@ export async function confirmPaymentAndDecrementStock(params: {
           $set: {
             status: "cancelled",
             paymentStatus: "refund_pending",
+            ...stripeRefs,
             updatedAt: now,
           },
+          ...(stripeEventId
+            ? { $addToSet: { processedStripeEventIds: stripeEventId } }
+            : {}),
         },
         sessionOpt
       )
@@ -164,8 +223,12 @@ export async function confirmPaymentAndDecrementStock(params: {
         $set: {
           status: "confirmed",
           paymentStatus: "paid",
+          ...stripeRefs,
           updatedAt: now,
         },
+        ...(stripeEventId
+          ? { $addToSet: { processedStripeEventIds: stripeEventId } }
+          : {}),
       },
       sessionOpt
     )
@@ -182,8 +245,18 @@ export async function recordUnsuccessfulPayment(params: {
   order: StoredOrder
   status: "FAILED" | "CANCELLED"
   cardType?: string
+  stripeSessionId?: string
+  stripePaymentIntentId?: string
+  stripeEventId?: string
 }): Promise<void> {
-  const { order, status, cardType } = params
+  const {
+    order,
+    status,
+    cardType,
+    stripeSessionId,
+    stripePaymentIntentId,
+    stripeEventId,
+  } = params
   const now = new Date()
 
   await runInTransaction(async (session) => {
@@ -197,6 +270,12 @@ export async function recordUnsuccessfulPayment(params: {
     if (!currentOrder || currentOrder.status !== "pending") {
       return
     }
+    if (
+      stripeEventId &&
+      currentOrder.processedStripeEventIds?.includes(stripeEventId)
+    ) {
+      return
+    }
 
     await paymentsCollection.insertOne(
       {
@@ -204,10 +283,13 @@ export async function recordUnsuccessfulPayment(params: {
         orderId: order._id,
         batchId: order.batchId,
         tranId: order.tranId,
+        ...(stripeSessionId ? { stripeSessionId } : {}),
+        ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+        ...(stripeEventId ? { stripeEventId } : {}),
         amount: order.totalAmount,
         currency: "BDT",
         status,
-        cardType: cardType ?? "SSLCommerz",
+        cardType: cardType ?? "Stripe",
         buyerEmail: order.buyerEmail,
         operatorEmail: order.operatorEmail,
         cropName: order.cropName,
@@ -221,10 +303,35 @@ export async function recordUnsuccessfulPayment(params: {
         _id: { $in: idVariants(order._id) } as unknown as ObjectId,
         status: "pending",
       },
-      { $set: { status: "failed", updatedAt: now } },
+      {
+        $set: { status: "failed", updatedAt: now },
+        ...(stripeEventId
+          ? { $addToSet: { processedStripeEventIds: stripeEventId } }
+          : {}),
+      },
       sessionOpt
     )
   })
+}
+
+export async function recordRefundEvent(params: {
+  order: StoredOrder
+  stripeEventId: string
+}): Promise<void> {
+  const { order, stripeEventId } = params
+  if (order.processedStripeEventIds?.includes(stripeEventId)) {
+    return
+  }
+  await ordersCollection.updateOne(
+    { _id: { $in: idVariants(order._id) } as unknown as ObjectId },
+    {
+      $set: {
+        paymentStatus: "refund_pending",
+        updatedAt: new Date(),
+      },
+      $addToSet: { processedStripeEventIds: stripeEventId },
+    }
+  )
 }
 
 /** Lists paginated payment history for the authenticated buyer. */

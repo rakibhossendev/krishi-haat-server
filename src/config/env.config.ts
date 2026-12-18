@@ -33,12 +33,6 @@ function getOptionalEnvValue(envName: string): string | undefined {
   return value ? value : undefined
 }
 
-function getBooleanEnv(envName: string, defaultValue: boolean): boolean {
-  const raw = process.env[envName]?.trim().toLowerCase()
-  if (!raw) return defaultValue
-  return raw === "true" || raw === "1"
-}
-
 export const env = {
   MONGODB_BASE_URL: getEnvValue("MONGODB_BASE_URL"),
   CLIENT_SIDE_BASE_URL: getClientBaseUrl(),
@@ -47,17 +41,8 @@ export const env = {
     `http://localhost:${getPort(4000)}`,
   PORT: getPort(4000),
   IMAGEBB_API_KEY: getOptionalEnvValue("IMAGEBB_API_KEY"),
-  SSL_COMMERZ_STORE_ID:
-    getOptionalEnvValue("SSL_COMMERZ_STORE_ID") ??
-    getOptionalEnvValue("SSLCOMMERZ_STORE_ID"),
-  SSL_COMMERZ_STORE_PASSWORD:
-    getOptionalEnvValue("SSL_COMMERZ_STORE_PASSWORD") ??
-    getOptionalEnvValue("SSLCOMMERZ_STORE_PASSWORD"),
-  SSL_COMMERZ_IS_SANDBOX: getBooleanEnv("SSL_COMMERZ_IS_SANDBOX", true),
-  SSL_COMMERZ_SUCCESS_URL: getOptionalEnvValue("SSL_COMMERZ_SUCCESS_URL"),
-  SSL_COMMERZ_FAIL_URL: getOptionalEnvValue("SSL_COMMERZ_FAIL_URL"),
-  SSL_COMMERZ_CANCEL_URL: getOptionalEnvValue("SSL_COMMERZ_CANCEL_URL"),
-  SSL_COMMERZ_IPN_URL: getOptionalEnvValue("SSL_COMMERZ_IPN_URL"),
+  STRIPE_SECRET_KEY: getOptionalEnvValue("STRIPE_SECRET_KEY"),
+  STRIPE_WEBHOOK_SECRET: getOptionalEnvValue("STRIPE_WEBHOOK_SECRET"),
   GEMINI_API_KEY: getOptionalEnvValue("GEMINI_API_KEY"),
   GEMINI_MODEL: getOptionalEnvValue("GEMINI_MODEL") ?? "gemini-3.5-flash-lite",
 }
