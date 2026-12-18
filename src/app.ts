@@ -4,6 +4,7 @@ import express, { type Express, type Request, type Response } from "express"
 import { corsMiddleware } from "./middlewares/cors.ts"
 import { errorHandler } from "./middlewares/error-handler.ts"
 import { notFoundHandler } from "./middlewares/not-found.ts"
+import { aiRouter } from "./modules/ai/ai.route.ts"
 import { batchRouter } from "./modules/batch/batch.route.ts"
 import { cropRouter } from "./modules/crop/crop.route.ts"
 import { dashboardRouter } from "./modules/dashboard/dashboard.route.ts"
@@ -34,6 +35,7 @@ app.use("/api/orders", orderRouter)
 app.use("/api/dashboard", dashboardRouter)
 app.use("/api/payments", paymentRouter)
 app.use("/api/payment", paymentRouter)
+app.use("/api/ai", aiRouter)
 
 // 404 + centralized error handler (must be registered after every route)
 app.use(notFoundHandler)

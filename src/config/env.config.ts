@@ -58,4 +58,6 @@ export const env = {
   SSL_COMMERZ_FAIL_URL: getOptionalEnvValue("SSL_COMMERZ_FAIL_URL"),
   SSL_COMMERZ_CANCEL_URL: getOptionalEnvValue("SSL_COMMERZ_CANCEL_URL"),
   SSL_COMMERZ_IPN_URL: getOptionalEnvValue("SSL_COMMERZ_IPN_URL"),
+  GEMINI_API_KEY: getOptionalEnvValue("GEMINI_API_KEY"),
+  GEMINI_MODEL: getOptionalEnvValue("GEMINI_MODEL") ?? "gemini-3.5-flash-lite",
 }
