@@ -22,12 +22,31 @@ export async function verifyUser(
 
     const user = await users.findOne(
       { email },
-      { projection: { role: 1 } }
+      {
+        projection: {
+          _id: 1,
+          name: 1,
+          email: 1,
+          role: 1,
+          phone: 1,
+          district: 1,
+          address: 1,
+        },
+      }
     )
 
     if (user?.role !== "user") {
       next(new ApiError(403, "Forbidden"))
       return
+    }
+
+    req.buyer = {
+      _id: user._id,
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+      district: user.district,
+      address: user.address,
     }
 
     next()

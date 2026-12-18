@@ -7,6 +7,7 @@ import { notFoundHandler } from "./middlewares/not-found.ts"
 import { batchRouter } from "./modules/batch/batch.route.ts"
 import { cropRouter } from "./modules/crop/crop.route.ts"
 import { dashboardRouter } from "./modules/dashboard/dashboard.route.ts"
+import { orderRouter } from "./modules/order/order.route.ts"
 import { paymentRouter } from "./modules/payment/payment.route.ts"
 import { userRouter } from "./modules/user/user.route.ts"
 
@@ -29,8 +30,10 @@ app.get("/", (_req: Request, res: Response) => {
 app.use("/api/users", userRouter)
 app.use("/api/crops", cropRouter)
 app.use("/api/batches", batchRouter)
+app.use("/api/orders", orderRouter)
 app.use("/api/dashboard", dashboardRouter)
 app.use("/api/payments", paymentRouter)
+app.use("/api/payment", paymentRouter)
 
 // 404 + centralized error handler (must be registered after every route)
 app.use(notFoundHandler)

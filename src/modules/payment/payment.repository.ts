@@ -1,8 +1,12 @@
-import type { Filter } from "mongodb"
+import { ObjectId, type ClientSession, type Filter } from "mongodb"
 
 import {
+  batchesCollection,
+  client,
+  ordersCollection,
   paymentsCollection,
   type PaymentRecordStatus,
+  type StoredOrder,
   type StoredPayment,
 } from "../../lib/db.ts"
 
@@ -19,8 +23,230 @@ export type AdminPaymentListRepoResult = {
   totalValidRevenue: number
 }
 
+export type NewPaymentDocument = Omit<StoredPayment, "_id">
+
+function idVariants(id: ObjectId | string): Array<ObjectId | string> {
+  const hex = typeof id === "string" ? id : id.toHexString()
+  return ObjectId.isValid(hex) ? [new ObjectId(hex), hex] : [hex]
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+async function runInTransaction<T>(
+  work: (session?: ClientSession) => Promise<T>
+): Promise<T> {
+  const hasConnectedTopology = Boolean(
+    (client as unknown as { topology?: unknown }).topology
+  )
+  if (!hasConnectedTopology) {
+    return work(undefined)
+  }
+
+  const session = client.startSession()
+  try {
+    let result!: T
+    await session.withTransaction(async () => {
+      result = await work(session)
+    })
+    return result
+  } finally {
+    await session.endSession()
+  }
+}
+
+export async function findOrderByTranId(
+  tranId: string
+): Promise<StoredOrder | null> {
+  return ordersCollection.findOne({ tranId })
+}
+
+export async function findValidPaymentByOrderIdOrValId(
+  orderId: ObjectId,
+  valId?: string
+): Promise<StoredPayment | null> {
+  const orFilters: Array<Filter<StoredPayment>> = [
+    { orderId: { $in: idVariants(orderId) } as unknown as ObjectId, status: "VALID" },
+  ]
+  if (valId) {
+    orFilters.push({ valId, status: "VALID" })
+  }
+  return paymentsCollection.findOne({ $or: orFilters })
+}
+
+/**
+ * Challenge 4 + S9: Inside a MongoDB transaction, records the VALID payment,
+ * atomically decrements `batches.availableKg` ONLY when `status === "open"` and
+ * `availableKg >= order.quantityKg`, and sets the order to either
+ * `confirmed`/`paid` or `cancelled`/`refund_pending` (preserving the VALID
+ * payment record when oversold).
+ */
+export async function confirmPaymentAndDecrementStock(params: {
+  order: StoredOrder
+  valId: string
+  cardType: string
+  amount: number
+  currency: string
+}): Promise<{ outcome: "confirmed" | "sold_out" | "already_processed" }> {
+  const { order, valId, cardType, amount, currency } = params
+  const now = new Date()
+
+  return runInTransaction(async (session) => {
+    const sessionOpt = session ? { session } : undefined
+
+    // Idempotency check inside transaction
+    const existingValid = await paymentsCollection.findOne(
+      {
+        $or: [
+          {
+            orderId: { $in: idVariants(order._id) } as unknown as ObjectId,
+            status: "VALID",
+          },
+          { valId, status: "VALID" },
+        ],
+      },
+      sessionOpt
+    )
+    if (existingValid) {
+      return { outcome: "already_processed" }
+    }
+
+    const paymentDoc: StoredPayment = {
+      _id: new ObjectId(),
+      orderId: order._id,
+      batchId: order.batchId,
+      tranId: order.tranId,
+      valId,
+      amount,
+      currency,
+      status: "VALID",
+      cardType,
+      buyerEmail: order.buyerEmail,
+      operatorEmail: order.operatorEmail,
+      cropName: order.cropName,
+      createdAt: now,
+    }
+    await paymentsCollection.insertOne(paymentDoc, sessionOpt)
+
+    // Atomic conditional decrement (Challenge 4: never read-modify-write)
+    const decrementedBatch = await batchesCollection.findOneAndUpdate(
+      {
+        _id: { $in: idVariants(order.batchId) } as unknown as ObjectId,
+        status: "open",
+        availableKg: { $gte: order.quantityKg },
+      },
+      {
+        $inc: { availableKg: -order.quantityKg },
+        $set: { updatedAt: now },
+      },
+      { returnDocument: "after", ...sessionOpt }
+    )
+
+    if (!decrementedBatch) {
+      await ordersCollection.updateOne(
+        { _id: { $in: idVariants(order._id) } as unknown as ObjectId },
+        {
+          $set: {
+            status: "cancelled",
+            paymentStatus: "refund_pending",
+            updatedAt: now,
+          },
+        },
+        sessionOpt
+      )
+      return { outcome: "sold_out" }
+    }
+
+    await ordersCollection.updateOne(
+      { _id: { $in: idVariants(order._id) } as unknown as ObjectId },
+      {
+        $set: {
+          status: "confirmed",
+          paymentStatus: "paid",
+          updatedAt: now,
+        },
+      },
+      sessionOpt
+    )
+
+    return { outcome: "confirmed" }
+  })
+}
+
+/**
+ * Records a FAILED or CANCELLED payment attempt and marks a pending order as
+ * `failed` without touching `availableKg` or already-confirmed orders.
+ */
+export async function recordUnsuccessfulPayment(params: {
+  order: StoredOrder
+  status: "FAILED" | "CANCELLED"
+  cardType?: string
+}): Promise<void> {
+  const { order, status, cardType } = params
+  const now = new Date()
+
+  await runInTransaction(async (session) => {
+    const sessionOpt = session ? { session } : undefined
+
+    // Never overwrite a confirmed/paid order
+    const currentOrder = await ordersCollection.findOne(
+      { _id: { $in: idVariants(order._id) } as unknown as ObjectId },
+      sessionOpt
+    )
+    if (!currentOrder || currentOrder.status !== "pending") {
+      return
+    }
+
+    await paymentsCollection.insertOne(
+      {
+        _id: new ObjectId(),
+        orderId: order._id,
+        batchId: order.batchId,
+        tranId: order.tranId,
+        amount: order.totalAmount,
+        currency: "BDT",
+        status,
+        cardType: cardType ?? "SSLCommerz",
+        buyerEmail: order.buyerEmail,
+        operatorEmail: order.operatorEmail,
+        cropName: order.cropName,
+        createdAt: now,
+      },
+      sessionOpt
+    )
+
+    await ordersCollection.updateOne(
+      {
+        _id: { $in: idVariants(order._id) } as unknown as ObjectId,
+        status: "pending",
+      },
+      { $set: { status: "failed", updatedAt: now } },
+      sessionOpt
+    )
+  })
+}
+
+/** Lists paginated payment history for the authenticated buyer. */
+export async function findBuyerPayments(
+  buyerEmail: string,
+  page: number,
+  limit: number
+): Promise<{ payments: StoredPayment[]; total: number }> {
+  const filter: Filter<StoredPayment> = { buyerEmail }
+
+  const [total, payments] = await Promise.all([
+    paymentsCollection.countDocuments(filter),
+    paymentsCollection
+      .find(filter, {
+        sort: { createdAt: -1, _id: -1 },
+        skip: (page - 1) * limit,
+        limit,
+      })
+      .toArray(),
+  ])
+
+  return { payments, total }
 }
 
 /**

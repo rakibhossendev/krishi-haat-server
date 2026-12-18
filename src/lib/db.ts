@@ -93,11 +93,13 @@ export type StoredOrder = {
   deliveryDistrict?: string
   quantityKg: number
   pricePerKg: number
+  subtotal?: number
   deliveryCharge: number
   totalAmount: number
   status: OrderStatus
   paymentStatus: PaymentStatus
   tranId: string
+  idempotencyKey?: string
   createdAt: Date
   updatedAt?: Date
 }
