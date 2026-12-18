@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=.env dist/server.js",
     "seed:crops": "node --env-file-if-exists=.env dist/seed/seed-crops.js",
+    "seed:payments": "node --env-file-if-exists=.env dist/seed/seed-orders-payments.js",
     "typecheck": "tsc --noEmit",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
