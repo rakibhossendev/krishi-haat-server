@@ -9,6 +9,7 @@ import {
   getOperatorBatchById,
   getOperatorBatches,
   getOperatorBatchOrders,
+  getPublicBatchById,
   getPublicBatches,
   updateOperatorBatch,
   updateOperatorBatchStatus,
@@ -22,6 +23,18 @@ export const getPublicBatchesController = asyncHandler(async (req, res) => {
     200,
     "Harvest batches retrieved successfully",
     result
+  )
+  response.send(res)
+})
+
+/** GET /api/batches/public/:batchId — public batch details + operator summary. */
+export const getPublicBatchByIdController = asyncHandler(async (req, res) => {
+  const batch = await getPublicBatchById(req.params.batchId)
+
+  const response = new ApiResponse(
+    200,
+    "Harvest batch retrieved successfully",
+    batch
   )
   response.send(res)
 })

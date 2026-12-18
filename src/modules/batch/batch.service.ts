@@ -9,6 +9,7 @@ import {
   findBatchById,
   findBatchesWithStats,
   findBatchOrders,
+  findPublicBatchById,
   findPublicBatches,
   insertBatch,
   transitionBatchStatusWithOrders,
@@ -19,6 +20,7 @@ import type {
   BatchStatusUpdateResult,
   OperatorBatchListResult,
   OperatorBatchSummary,
+  PublicBatchDetail,
   PublicBatchListResult,
 } from "./batch.types.ts"
 import {
@@ -339,6 +341,25 @@ export async function getPublicBatches(
     page: params.page,
     totalPages: Math.ceil(total / params.limit),
   }
+}
+
+/** Public batch details by ID — returns 404 for invalid or missing IDs. */
+export async function getPublicBatchById(
+  rawBatchId: unknown
+): Promise<PublicBatchDetail> {
+  let batchId
+  try {
+    batchId = parseBatchObjectId(rawBatchId)
+  } catch {
+    throw new ApiError(404, "Harvest batch not found")
+  }
+
+  const batch = await findPublicBatchById(batchId)
+  if (!batch) {
+    throw new ApiError(404, "Harvest batch not found")
+  }
+
+  return batch
 }
 
 /** Lists paginated orders for a batch owned by the authenticated operator. */

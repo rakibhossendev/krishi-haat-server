@@ -4,6 +4,7 @@ import {
   batchesCollection,
   client,
   ordersCollection,
+  users,
   type BatchStatus,
   type CropCategory,
   type StoredBatch,
@@ -13,6 +14,7 @@ import type {
   BatchStatusUpdateResult,
   OperatorBatchListParams,
   OperatorBatchSummary,
+  PublicBatchDetail,
   PublicBatchQueryParams,
 } from "./batch.types.ts"
 
@@ -366,4 +368,25 @@ export async function findPublicBatches(
   ])
 
   return { batches, total }
+}
+
+/**
+ * Fetches a single batch for the public details page along with the
+ * operator's district from the `user` collection.
+ */
+export async function findPublicBatchById(
+  batchId: ObjectId
+): Promise<PublicBatchDetail | null> {
+  const batch = await findBatchById(batchId)
+  if (!batch) return null
+
+  const operatorUser = await users.findOne(
+    { email: batch.operatorEmail },
+    { projection: { district: 1 } }
+  )
+
+  return {
+    ...batch,
+    operatorDistrict: operatorUser?.district ?? batch.district,
+  }
 }

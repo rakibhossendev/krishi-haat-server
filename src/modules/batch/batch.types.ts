@@ -66,3 +66,7 @@ export type PublicBatchListResult = {
   page: number
   totalPages: number
 }
+
+export type PublicBatchDetail = StoredBatch & {
+  operatorDistrict?: string | null
+}

@@ -13,6 +13,7 @@ import {
   getMyBatchesController,
   getOperatorBatchByIdController,
   getOperatorBatchOrdersController,
+  getPublicBatchByIdController,
   getPublicBatchesController,
   updateOperatorBatchController,
   updateOperatorBatchStatusController,
@@ -21,6 +22,7 @@ import {
 export const batchRouter = Router()
 
 batchRouter.get("/", getPublicBatchesController)
+batchRouter.get("/public/:batchId", getPublicBatchByIdController)
 batchRouter.post(
   "/",
   verifyToken,
