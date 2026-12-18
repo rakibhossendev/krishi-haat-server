@@ -170,6 +170,10 @@ export function constructStripeWebhookEvent(
     return stripe.webhooks.constructEvent(rawBody, signature, webhookSecret)
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid signature"
+    console.warn("[stripe:webhook] Signature verification failed:", {
+      reason: message,
+      rawBodyBytes: rawBody.length,
+    })
     throw new ApiError(400, `Webhook signature verification failed: ${message}`)
   }
 }

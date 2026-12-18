@@ -17,8 +17,14 @@ const app: Express = express()
 // Middlewares
 app.use(corsMiddleware)
 // Stripe webhook requires the raw request body for signature verification
-app.use("/api/payments/webhook", express.raw({ type: "application/json" }))
-app.use("/api/payment/webhook", express.raw({ type: "application/json" }))
+app.use(
+  "/api/payments/webhook",
+  express.raw({ type: "application/json", limit: "1mb" })
+)
+app.use(
+  "/api/payment/webhook",
+  express.raw({ type: "application/json", limit: "1mb" })
+)
 app.use(express.json())
 app.use(express.urlencoded({ extended: true }))
 

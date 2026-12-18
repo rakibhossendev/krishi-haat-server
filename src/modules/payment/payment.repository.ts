@@ -70,6 +70,12 @@ export async function findOrderByTranId(
   return ordersCollection.findOne({ tranId })
 }
 
+export async function findOrderByStripeSessionId(
+  stripeSessionId: string
+): Promise<StoredOrder | null> {
+  return ordersCollection.findOne({ stripeSessionId })
+}
+
 export async function findValidPaymentByOrderIdOrValId(
   orderId: ObjectId,
   valId?: string

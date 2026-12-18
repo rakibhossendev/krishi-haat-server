@@ -21,6 +21,7 @@ import {
   findAdminPayments,
   findBuyerPayments,
   findOrderById,
+  findOrderByStripeSessionId,
   findOrderByTranId,
   recordRefundEvent,
   recordUnsuccessfulPayment,
@@ -142,7 +143,8 @@ export async function initiateCheckoutForOrder(
 }
 
 async function resolveOrderFromMetadata(
-  metadata: Stripe.Metadata | null | undefined
+  metadata: Stripe.Metadata | null | undefined,
+  stripeSessionId?: string
 ): Promise<StoredOrder | null> {
   const orderId = metadata?.orderId?.trim()
   const tranId = metadata?.tranId?.trim()
@@ -153,7 +155,12 @@ async function resolveOrderFromMetadata(
   }
 
   if (tranId) {
-    return findOrderByTranId(tranId)
+    const byTran = await findOrderByTranId(tranId)
+    if (byTran) return byTran
+  }
+
+  if (stripeSessionId) {
+    return findOrderByStripeSessionId(stripeSessionId)
   }
 
   return null
@@ -187,6 +194,7 @@ export async function handleStripeWebhookEvent(
   signatureHeader: string | undefined
 ): Promise<{ received: true; eventType: string; outcome: string }> {
   if (!signatureHeader || signatureHeader.trim().length === 0) {
+    console.warn("[stripe:webhook] Rejected request: missing stripe-signature header")
     throw new ApiError(400, "Missing stripe-signature header")
   }
 
@@ -203,12 +211,20 @@ export async function handleStripeWebhookEvent(
         }
       }
 
-      const order = await resolveOrderFromMetadata(session.metadata)
+      const order = await resolveOrderFromMetadata(session.metadata, session.id)
       if (!order) {
+        console.info(
+          "[stripe:webhook] Ignoring event without matching KrishiHaat order:",
+          { eventId: event.id, eventType: event.type, sessionId: session.id }
+        )
         return { received: true, eventType: event.type, outcome: "order_not_found" }
       }
 
       if (!validateOrderMetadataConsistency(order, session.metadata)) {
+        console.warn("[stripe:webhook] Metadata mismatch:", {
+          eventId: event.id,
+          orderId: String(order._id),
+        })
         throw new ApiError(400, "Webhook metadata does not match stored order")
       }
 
@@ -217,6 +233,13 @@ export async function handleStripeWebhookEvent(
         session.amount_total !== expectedMinor ||
         session.currency?.toLowerCase() !== "bdt"
       ) {
+        console.warn("[stripe:webhook] Amount or currency mismatch:", {
+          eventId: event.id,
+          orderId: String(order._id),
+          expectedMinor,
+          receivedAmount: session.amount_total,
+          receivedCurrency: session.currency,
+        })
         throw new ApiError(400, "Webhook amount or currency mismatch")
       }
 
@@ -251,6 +274,10 @@ export async function handleStripeWebhookEvent(
       const intent = event.data.object as Stripe.PaymentIntent
       const order = await resolveOrderFromMetadata(intent.metadata)
       if (!order) {
+        console.info(
+          "[stripe:webhook] Ignoring PaymentIntent event without matching KrishiHaat order:",
+          { eventId: event.id, eventType: event.type, intentId: intent.id }
+        )
         return { received: true, eventType: event.type, outcome: "order_not_found" }
       }
 
@@ -288,7 +315,7 @@ export async function handleStripeWebhookEvent(
 
     case "checkout.session.expired": {
       const session = event.data.object as Stripe.Checkout.Session
-      const order = await resolveOrderFromMetadata(session.metadata)
+      const order = await resolveOrderFromMetadata(session.metadata, session.id)
       if (!order) {
         return { received: true, eventType: event.type, outcome: "order_not_found" }
       }
@@ -308,6 +335,10 @@ export async function handleStripeWebhookEvent(
       const intent = event.data.object as Stripe.PaymentIntent
       const order = await resolveOrderFromMetadata(intent.metadata)
       if (!order) {
+        console.info(
+          "[stripe:webhook] Ignoring PaymentIntent event without matching KrishiHaat order:",
+          { eventId: event.id, eventType: event.type, intentId: intent.id }
+        )
         return { received: true, eventType: event.type, outcome: "order_not_found" }
       }
 
